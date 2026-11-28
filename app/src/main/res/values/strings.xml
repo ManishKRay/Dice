@@ -1,0 +1,59 @@
+<resources>
+    <string name="app_name">DiceBot</string>
+    <string name="nav_manual">Manual</string>
+    <string name="nav_auto">Auto</string>
+    <string name="nav_bot">Bot</string>
+    <string name="nav_script">Script</string>
+    <string name="nav_strategy">Strategy</string>
+    <string name="nav_verify">Verify</string>
+    <string name="nav_history">History</string>
+
+    <string name="drawer_menu_cd">Open navigation drawer</string>
+    <string name="drawer_safety_settings">Safety Settings</string>
+    <string name="drawer_display_settings">Display &amp; Tabs</string>
+    <string name="drawer_enable_inr">Show INR Value</string>
+    <string name="drawer_enable_usd">Show USD Value</string>
+    <string name="drawer_hide_history">Hide History Tab</string>
+    <string name="drawer_hide_script">Hide Script Tab</string>
+    <string name="drawer_dark_mode">Dark Mode</string>
+    <string name="drawer_footer_credit">App build by @manishkray with love.</string>
+    <string name="drawer_github_url">https://github.com/ManishKRay</string>
+    <string name="drawer_instagram_url">https://instagram.com/imanishkray</string>
+    <string name="drawer_facebook_url">https://facebook.com/imanishkray</string>
+
+    <string name="action_bet">Bet</string>
+    <string name="action_start_autobet">Start Autobet</string>
+    <string name="action_stop_autobet">Stop Autobet</string>
+    <string name="action_start_bot">Start Bot</string>
+    <string name="action_stop_bot">Stop Bot</string>
+    <string name="action_run_script">Run Script</string>
+    <string name="action_stop_script">Stop Script</string>
+    <string name="action_change_seed">Seed</string>
+    <string name="action_reset_stats">Reset stats</string>
+    <string name="action_toggle_graph">Toggle profit graph</string>
+    <string name="action_flip_roll">Switch Roll Over / Roll Under</string>
+
+    <string name="label_balance">Balance</string>
+    <string name="label_green_streak">Green Streak</string>
+    <string name="label_grey_streak">Grey Streak</string>
+    <string name="label_bet_percent">Bet %</string>
+    <string name="label_target_profit">Target Profit</string>
+    <string name="label_multiplier">Multiplier</string>
+    <string name="label_roll_over">Roll Over</string>
+    <string name="label_roll_under">Roll Under</string>
+    <string name="label_win_chance">Win Chance</string>
+    <string name="label_profit">Profit</string>
+    <string name="label_wagered">Wagered</string>
+    <string name="label_wins">Wins</string>
+    <string name="label_losses">Losses</string>
+    <string name="label_bet_amount">Bet Amount</string>
+    <string name="label_profit_on_win">Profit on Win</string>
+    <string name="label_number_of_bets">Number of Bets</string>
+    <string name="label_advanced">Advanced</string>
+    <string name="label_on_win">On Win</string>
+    <string name="label_on_loss">On Loss</string>
+    <string name="label_reset">Reset</string>
+    <string name="label_increase_by">Increase by:</string>
+    <string name="label_stop_on_profit">Stop on Profit</string>
+    <string name="label_stop_on_loss">Stop on Loss</string>
+</resources>

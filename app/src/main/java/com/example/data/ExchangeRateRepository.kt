@@ -1,0 +1,69 @@
+package com.example.data
+
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import retrofit2.Retrofit
+import retrofit2.converter.moshi.MoshiConverterFactory
+import retrofit2.http.GET
+import retrofit2.http.Query
+import java.util.concurrent.TimeUnit
+
+data class CoinRate(
+    val usd: Double,
+    val inr: Double,
+)
+
+interface CoinGeckoPriceApi {
+    @GET("simple/price")
+    suspend fun getSimplePrices(
+        @Query("ids") ids: String,
+        @Query("vs_currencies") currencies: String = "usd,inr",
+    ): Map<String, Map<String, Double>>
+}
+
+class ExchangeRateRepository {
+    private val okHttpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .build()
+
+    private val moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+
+    private val api: CoinGeckoPriceApi = Retrofit.Builder()
+        .baseUrl("https://api.coingecko.com/api/v3/")
+        .client(okHttpClient)
+        .addConverterFactory(MoshiConverterFactory.create(moshi))
+        .build()
+        .create(CoinGeckoPriceApi::class.java)
+
+    fun defaultRates(): Map<SupportedCoin, CoinRate> {
+        return SupportedCoin.entries.associateWith { coin ->
+            CoinRate(
+                usd = coin.defaultUsdRate,
+                inr = coin.defaultUsdRate * SupportedCoin.DEFAULT_USD_TO_INR,
+            )
+        }
+    }
+
+    suspend fun fetchLiveRates(): Result<Map<SupportedCoin, CoinRate>> = withContext(Dispatchers.IO) {
+        try {
+            val ids = SupportedCoin.entries.joinToString(",") { it.coinGeckoId }
+            val response = api.getSimplePrices(ids = ids)
+            val fallback = defaultRates()
+            val mapped = SupportedCoin.entries.associateWith { coin ->
+                val entry = response[coin.coinGeckoId]
+                val usd = entry?.get("usd") ?: fallback[coin]!!.usd
+                val inr = entry?.get("inr") ?: (usd * SupportedCoin.DEFAULT_USD_TO_INR)
+                CoinRate(usd = usd, inr = inr)
+            }
+            Result.success(mapped)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+}

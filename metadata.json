@@ -1,0 +1,6 @@
+{
+  "name": "DiceBot",
+  "description": "Provably Fair DiceBot with Manual, Auto, Bot, Script, Strategy, Verify, and History modes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

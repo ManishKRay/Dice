@@ -1,0 +1,1658 @@
+package com.example.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AdvancedRecoveryConfig
+import com.example.data.AppDatabase
+import com.example.data.AppSettings
+import com.example.data.BetMode
+import com.example.data.BetRecordEntity
+import com.example.data.BettingSystemType
+import com.example.data.BotSpeedConfig
+import com.example.data.CoinRate
+import com.example.data.DefaultPresets
+import com.example.data.DiceTab
+import com.example.data.ExchangeRateRepository
+import com.example.data.Formatters
+import com.example.data.ModeStats
+import com.example.data.ResetSeedRules
+import com.example.data.RollOutcome
+import com.example.data.SavedScriptEntity
+import com.example.data.SettingsDataStore
+import com.example.data.SiteApiRepository
+import com.example.data.SitePlatformAdapter
+import com.example.data.StrategyEntity
+import com.example.data.SupportedCoin
+import com.example.data.ZigZagRules
+import com.example.engine.AutomationRuleCounters
+import com.example.engine.AutomationRuleEvaluator
+import com.example.engine.DiceScriptEngine
+import com.example.engine.PlayBlockStatus
+import com.example.engine.ProvablyFairEngine
+import com.example.engine.SafetyGuardEngine
+import com.example.engine.ScriptExecutionState
+import com.example.service.BackgroundRunCoordinator
+import com.example.service.DiceBotForegroundService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Calendar
+import kotlin.math.max
+
+class DiceBotViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val database = AppDatabase.getInstance(application)
+    private val betHistoryDao = database.betHistoryDao()
+    private val strategyDao = database.strategyDao()
+    private val scriptDao = database.scriptDao()
+    private val settingsStore = SettingsDataStore(application)
+    private val rateRepository = ExchangeRateRepository()
+    private val siteApiRepository = SiteApiRepository()
+
+    val settings: StateFlow<AppSettings> = settingsStore.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val betHistory: StateFlow<List<BetRecordEntity>> = betHistoryDao.observeRecentBets()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val strategies: StateFlow<List<StrategyEntity>> = strategyDao.observeStrategies()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val savedScripts: StateFlow<List<SavedScriptEntity>> = scriptDao.observeScripts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _rates = MutableStateFlow(rateRepository.defaultRates())
+    val rates: StateFlow<Map<SupportedCoin, CoinRate>> = _rates.asStateFlow()
+
+    private val _uiState = MutableStateFlow(DiceBotUiState())
+    val uiState: StateFlow<DiceBotUiState> = _uiState.asStateFlow()
+
+    private var activeRunnerJob: Job? = null
+    private var manualDelayJob: Job? = null
+    private var rollSequenceCounter = 0L
+    private var ruleCounters = AutomationRuleCounters()
+    private var eventCounter = 0L
+    private var lastServiceUpdateMs = 0L
+
+    init {
+        seedInitialRoomPresets()
+        refreshExchangeRates()
+        observeSettingsAndSafety()
+        startSafetyGuardTicker()
+        observeBackgroundStopRequests()
+    }
+
+    private fun observeBackgroundStopRequests() {
+        viewModelScope.launch {
+            BackgroundRunCoordinator.stopRequests.collect { reason ->
+                stopAllRunners(reason, emitStopAlert = false)
+            }
+        }
+    }
+
+    private fun seedInitialRoomPresets() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (strategyDao.count() == 0) strategyDao.insertAll(DefaultPresets.defaultStrategies)
+                if (scriptDao.count() == 0) scriptDao.insertAll(DefaultPresets.defaultScripts)
+            } catch (_: Exception) {
+                // Safe guard against transient DB lock
+            }
+        }
+    }
+
+    private fun observeSettingsAndSafety() {
+        viewModelScope.launch {
+            settingsStore.settingsFlow.collect { appSettings ->
+                val currentUi = _uiState.value
+                val shouldLockOnStart = !currentUi.lockInitialized &&
+                    appSettings.appLockEnabled &&
+                    (appSettings.pinHash.isNotEmpty() || appSettings.biometricLockEnabled)
+
+                val tab = currentUi.selectedTab
+                val safeTab = if ((tab == DiceTab.HISTORY && appSettings.hideHistoryTab) ||
+                    (tab == DiceTab.SCRIPT && appSettings.hideScriptTab)
+                ) {
+                    DiceTab.MANUAL
+                } else {
+                    tab
+                }
+
+                val block = evaluateBlockFor(appSettings)
+                _uiState.update { state ->
+                    state.copy(
+                        selectedTab = safeTab,
+                        playBlockStatus = block,
+                        isAppLocked = if (!state.lockInitialized) shouldLockOnStart else state.isAppLocked,
+                        lockInitialized = true,
+                    )
+                }
+                if (block.isBlocked && (currentUi.auto.isRunning || currentUi.bot.isRunning || currentUi.script.isRunning)) {
+                    stopAllRunners(block.title, emitStopAlert = true)
+                }
+            }
+        }
+    }
+
+    private fun startSafetyGuardTicker() {
+        viewModelScope.launch {
+            while (isActive) {
+                val cfg = settings.value
+                val block = evaluateBlockFor(cfg)
+                _uiState.update { it.copy(playBlockStatus = block) }
+                if (block.isBlocked) {
+                    val ui = _uiState.value
+                    if (ui.auto.isRunning || ui.bot.isRunning || ui.script.isRunning) {
+                        stopAllRunners(block.title, emitStopAlert = true)
+                    }
+                }
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun evaluateBlockFor(cfg: AppSettings): PlayBlockStatus {
+        return SafetyGuardEngine.evaluatePlayBlock(
+            nowEpochMs = System.currentTimeMillis(),
+            cooldownUntilEpochMs = cfg.cooldownUntilEpochMs,
+            cooldownReason = cfg.cooldownReason,
+            nightBanEnabled = cfg.nightBanEnabled,
+            nightStartHour = cfg.nightBanStartHour,
+            nightStartMinute = cfg.nightBanStartMinute,
+            nightEndHour = cfg.nightBanEndHour,
+            nightEndMinute = cfg.nightBanEndMinute,
+        )
+    }
+
+    fun refreshExchangeRates() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingRates = true) }
+            rateRepository.fetchLiveRates().onSuccess { _rates.value = it }
+            _uiState.update { it.copy(isRefreshingRates = false) }
+        }
+    }
+
+    fun selectTab(tab: DiceTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun selectRightDrawerSection(section: RightDrawerSection) {
+        _uiState.update { it.copy(rightDrawerSection = section) }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    // --- Left Drawer & Core Settings ---
+
+    fun setDarkMode(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setDarkMode(enabled) }
+    }
+
+    fun setShowInr(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setShowInrValue(enabled) }
+    }
+
+    fun setShowUsd(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setShowUsdValue(enabled) }
+    }
+
+    fun setHideHistoryTab(hidden: Boolean) {
+        viewModelScope.launch { settingsStore.setHideHistoryTab(hidden) }
+    }
+
+    fun setHideScriptTab(hidden: Boolean) {
+        viewModelScope.launch { settingsStore.setHideScriptTab(hidden) }
+    }
+
+    fun setHideSliderAndChance(hidden: Boolean) {
+        viewModelScope.launch { settingsStore.setHideSliderAndChance(hidden) }
+    }
+
+    fun selectCoin(coin: SupportedCoin) {
+        viewModelScope.launch { settingsStore.setSelectedCoin(coin) }
+    }
+
+    fun updateBalance(newBalance: Double) {
+        val safe = if (newBalance.isNaN() || newBalance.isInfinite()) 0.0 else newBalance.coerceAtLeast(0.0)
+        viewModelScope.launch { settingsStore.setBalance(safe, updateReference = true) }
+    }
+
+    fun resetReferenceBalanceToCurrent() {
+        val current = settings.value.balance
+        viewModelScope.launch {
+            settingsStore.setReferenceBalance(current)
+            postStatus("Baseline balance set to ${Formatters.crypto8(current)}")
+        }
+    }
+
+    fun resetDailyWeeklyNet() {
+        viewModelScope.launch {
+            settingsStore.resetDailyWeeklyNet()
+            postStatus("Daily & Weekly net profit reset")
+        }
+    }
+
+    fun vaultNow(amount: Double) {
+        if (amount <= 0.0 || amount > settings.value.balance) {
+            postStatus("Enter a valid vault amount within balance")
+            return
+        }
+        viewModelScope.launch {
+            settingsStore.transferToVault(amount)
+            postStatus("Vaulted ${Formatters.crypto8(amount)} ${settings.value.selectedCoin.symbol}")
+        }
+    }
+
+    fun setManualBetDelaySec(seconds: Double) {
+        val safe = if (seconds.isNaN() || seconds.isInfinite()) 0.0 else seconds.coerceIn(0.0, 120.0)
+        viewModelScope.launch {
+            settingsStore.setManualBetDelaySec(safe)
+            postStatus(if (safe > 0.0) "Manual bet delay set to ${safe}s" else "Manual bet delay disabled")
+        }
+    }
+
+    fun updateSafetySettings(
+        maxBetLimit: Double,
+        globalStopLoss: Double,
+        maxLossStreakStop: Int,
+        confirmHighBets: Boolean,
+        betDelayMs: Long,
+        manualBetDelaySec: Double,
+    ) {
+        viewModelScope.launch {
+            settingsStore.updateSafetySettings(maxBetLimit, globalStopLoss, maxLossStreakStop, confirmHighBets, betDelayMs, manualBetDelaySec)
+            postStatus("Safety settings saved")
+        }
+    }
+
+    // --- Site & Mirror Connection (Screenshot 2) ---
+
+    fun saveAndTestSiteConnection(
+        platform: SitePlatformAdapter,
+        domain: String,
+        token: String,
+        houseEdgePercent: Double,
+        betDelayMs: Long,
+    ) {
+        viewModelScope.launch {
+            settingsStore.updateSiteConfig(platform, domain, token, houseEdgePercent, betDelayMs)
+            _uiState.update { it.copy(isConnectingSite = true) }
+            val result = siteApiRepository.testSiteConnection(platform, domain, token)
+            _uiState.update {
+                it.copy(
+                    isConnectingSite = false,
+                    siteConnection = result,
+                    statusMessage = result.message,
+                )
+            }
+        }
+    }
+
+    fun updateSiteQuickConfig(
+        platform: SitePlatformAdapter,
+        domain: String,
+        token: String,
+        houseEdgePercent: Double,
+        betDelayMs: Long,
+    ) {
+        viewModelScope.launch {
+            settingsStore.updateSiteConfig(platform, domain, token, houseEdgePercent, betDelayMs)
+            postStatus("Site config saved (${domain.removePrefix("https://")}, ${houseEdgePercent}% edge)")
+        }
+    }
+
+    // --- Reset Seed, Bot Speed, ZigZag & Advanced Recovery (Screenshots 1 & 3) ---
+
+    fun updateResetSeedRules(transform: (ResetSeedRules) -> ResetSeedRules) {
+        _uiState.update { it.copy(resetSeedRules = transform(it.resetSeedRules)) }
+    }
+
+    fun updateBotSpeedConfig(transform: (BotSpeedConfig) -> BotSpeedConfig) {
+        _uiState.update { it.copy(botSpeedConfig = transform(it.botSpeedConfig)) }
+    }
+
+    fun updateZigZagRules(transform: (ZigZagRules) -> ZigZagRules) {
+        _uiState.update { it.copy(zigZagRules = transform(it.zigZagRules)) }
+    }
+
+    fun updateAdvancedRecovery(transform: (AdvancedRecoveryConfig) -> AdvancedRecoveryConfig) {
+        _uiState.update { it.copy(advancedRecovery = transform(it.advancedRecovery)) }
+    }
+
+    fun setActiveBettingSystem(system: BettingSystemType) {
+        viewModelScope.launch { settingsStore.setActiveBettingSystem(system) }
+        val updatedBot = when (system) {
+            BettingSystemType.MARTINGALE -> _uiState.value.bot.copy(
+                activeStrategyName = system.label,
+                onWinReset = true,
+                onLossReset = false,
+                onLossIncreaseText = "100",
+            )
+            BettingSystemType.FIBONACCI -> _uiState.value.bot.copy(
+                activeStrategyName = system.label,
+                onWinReset = true,
+                onLossReset = false,
+                onLossIncreaseText = "62",
+            )
+            BettingSystemType.DALEMBERT -> _uiState.value.bot.copy(
+                activeStrategyName = system.label,
+                onWinReset = true,
+                onLossReset = false,
+                onLossIncreaseText = "35",
+            )
+            BettingSystemType.LABOUCHERE -> _uiState.value.bot.copy(
+                activeStrategyName = system.label,
+                onWinReset = true,
+                onLossReset = false,
+                onLossIncreaseText = "50",
+            )
+            BettingSystemType.PAROLI -> _uiState.value.bot.copy(
+                activeStrategyName = system.label,
+                onWinReset = false,
+                onWinIncreaseText = "100",
+                onLossReset = true,
+                onLossIncreaseText = "0",
+            )
+            BettingSystemType.OSCARS_GRIND -> _uiState.value.bot.copy(
+                activeStrategyName = system.label,
+                onWinReset = false,
+                onWinIncreaseText = "25",
+                onLossReset = true,
+                onLossIncreaseText = "0",
+            )
+            BettingSystemType.PROGRAMMER -> _uiState.value.bot.copy(activeStrategyName = system.label)
+        }
+        _uiState.update { it.copy(bot = updatedBot) }
+        postStatus("Active system: ${system.label}")
+    }
+
+    // --- Right Safety Drawer Controls ---
+
+    fun setTargetCooldownEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setTargetCooldownEnabled(enabled) }
+    }
+
+    fun setBelow80CooldownEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setBelow80CooldownEnabled(enabled) }
+    }
+
+    fun setCooldownHours(hours: Int) {
+        val safe = hours.coerceIn(1, 72)
+        viewModelScope.launch {
+            settingsStore.setCooldownHours(safe)
+            postStatus("Cooldown duration set to ${safe}h")
+        }
+    }
+
+    fun takeBreakNow() {
+        val hrs = settings.value.cooldownHours
+        triggerCooldown(hrs, "Manual ${hrs}h break activated")
+    }
+
+    fun setPlayWithTenPercent(enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                settingsStore.setReferenceBalance(settings.value.balance)
+                val tenPct = (settings.value.balance * 0.10).coerceAtLeast(0.0)
+                if (_uiState.value.manual.betAmount > tenPct) {
+                    _uiState.update { it.copy(manual = it.manual.copy(betAmountText = Formatters.crypto8(tenPct), betPercentText = "10")) }
+                }
+                if (_uiState.value.auto.baseBetAmount > tenPct) {
+                    _uiState.update { it.copy(auto = it.auto.copy(betAmountText = Formatters.crypto8(tenPct), betPercentText = "10")) }
+                }
+            }
+            settingsStore.setPlayWithTenPercent(enabled)
+            postStatus(if (enabled) "10% Balance Play Mode enabled (90% protected)" else "10% Balance Play Mode disabled")
+        }
+    }
+
+    fun updateExtendedGuards(
+        bankrollFloor: Double,
+        trailingStopEnabled: Boolean,
+        trailingStopPullbackPercent: Int,
+        dailyMaxLoss: Double,
+        weeklyMaxLoss: Double,
+        winGoalLockEnabled: Boolean,
+        dailyWinGoalTarget: Double,
+    ) {
+        viewModelScope.launch {
+            settingsStore.updateExtendedGuards(
+                bankrollFloor = bankrollFloor,
+                trailingStopEnabled = trailingStopEnabled,
+                trailingStopPullbackPercent = trailingStopPullbackPercent,
+                dailyMaxLoss = dailyMaxLoss,
+                weeklyMaxLoss = weeklyMaxLoss,
+                winGoalLockEnabled = winGoalLockEnabled,
+                dailyWinGoalTarget = dailyWinGoalTarget,
+            )
+            postStatus("Global safety guards saved")
+        }
+    }
+
+    fun updateAutoVaultConfig(enabled: Boolean, triggerProfit: Double, percent: Int) {
+        viewModelScope.launch {
+            settingsStore.updateAutoVaultConfig(enabled, triggerProfit, percent)
+            postStatus("Auto-Vault settings saved")
+        }
+    }
+
+    fun updateFeedbackAndHud(
+        tiltWarnLosses: Int,
+        hapticEnabled: Boolean,
+        audibleAlert: Boolean,
+        floatingHudEnabled: Boolean,
+        floatingHudOpacity: Float,
+        floatingHudMinimized: Boolean,
+    ) {
+        viewModelScope.launch {
+            settingsStore.updateFeedbackAndHud(
+                tiltWarnLosses = tiltWarnLosses,
+                hapticEnabled = hapticEnabled,
+                audibleAlert = audibleAlert,
+                floatingHudEnabled = floatingHudEnabled,
+                floatingHudOpacity = floatingHudOpacity,
+                floatingHudMinimized = floatingHudMinimized,
+            )
+        }
+    }
+
+    fun updateBackgroundRunConfig(backgroundRunEnabled: Boolean, keepScreenAwake: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateBackgroundRunConfig(backgroundRunEnabled, keepScreenAwake)
+            if (!backgroundRunEnabled) {
+                DiceBotForegroundService.stop(getApplication())
+            } else {
+                syncForegroundServiceForActiveRun(force = true)
+            }
+            postStatus(
+                if (backgroundRunEnabled) "Screen-Off Foreground Runner enabled" else "Screen-Off Foreground Runner disabled",
+            )
+        }
+    }
+
+    fun setAmoledSaverActive(active: Boolean) {
+        _uiState.update { it.copy(isAmoledSaverActive = active) }
+    }
+
+    fun saveWebhookAlerts(enabled: Boolean, webhookUrl: String, botToken: String, chatId: String) {
+        viewModelScope.launch {
+            settingsStore.updateWebhookAlerts(enabled, webhookUrl, botToken, chatId)
+            postStatus("Alert destinations saved")
+        }
+    }
+
+    fun testWebhookAlerts(webhookUrl: String, botToken: String, chatId: String) {
+        viewModelScope.launch {
+            val msg = siteApiRepository.sendStopAlert(
+                webhookUrl = webhookUrl,
+                telegramBotToken = botToken,
+                telegramChatId = chatId,
+                message = "Test alert from DiceBot v2.4.0",
+            )
+            postStatus(msg)
+        }
+    }
+
+    fun setNightBanConfig(enabled: Boolean, startHour: Int, startMinute: Int, endHour: Int, endMinute: Int) {
+        viewModelScope.launch {
+            settingsStore.setNightBanConfig(enabled, startHour, startMinute, endHour, endMinute)
+            val range = "${SafetyGuardEngine.formatTime24(startHour, startMinute)} - ${SafetyGuardEngine.formatTime24(endHour, endMinute)}"
+            postStatus(if (enabled) "Night play ban active ($range)" else "Night play ban disabled")
+        }
+    }
+
+    fun configureAppLock(enabled: Boolean, biometricEnabled: Boolean, newPin: String? = null) {
+        viewModelScope.launch {
+            val hashed = newPin?.takeIf { it.length >= 4 }?.let { SafetyGuardEngine.hashPin(it) }
+            val existingHash = settings.value.pinHash
+            if (enabled && hashed.isNullOrEmpty() && existingHash.isEmpty() && !biometricEnabled) {
+                postStatus("Set a 4-6 digit PIN or enable Biometric first")
+                return@launch
+            }
+            settingsStore.setAppLockConfig(enabled = enabled, biometricEnabled = biometricEnabled, pinHash = hashed)
+            postStatus(if (enabled) "App Lock updated" else "App Lock disabled")
+        }
+    }
+
+    fun lockAppNow() {
+        if (!settings.value.appLockEnabled) {
+            postStatus("Enable App Lock in Safety Drawer first")
+            return
+        }
+        stopAllRunners(null)
+        _uiState.update { it.copy(isAppLocked = true) }
+    }
+
+    fun unlockWithPin(pin: String): Boolean {
+        val ok = SafetyGuardEngine.verifyPin(pin, settings.value.pinHash)
+        if (ok) _uiState.update { it.copy(isAppLocked = false) }
+        return ok
+    }
+
+    fun unlockWithBiometric() {
+        _uiState.update { it.copy(isAppLocked = false) }
+    }
+
+    // --- 10,000-Roll Pre-Play Stress Test (Screenshot 3) ---
+
+    fun runStressTest10000() {
+        if (_uiState.value.isRunningStressTest) return
+        val cfg = settings.value
+        val bot = _uiState.value.bot
+        val recovery = _uiState.value.advancedRecovery
+        val baseBet = bot.baseBetText.toDoubleOrNull()?.coerceAtLeast(0.00000001) ?: 0.01
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningStressTest = true) }
+            val result = withContext(Dispatchers.Default) {
+                ProvablyFairEngine.runStressTest(
+                    rolls = 10_000,
+                    startingBalance = cfg.balance.coerceAtLeast(1.0),
+                    baseBet = baseBet,
+                    winChance = bot.winChance,
+                    isRollOver = bot.isRollOver,
+                    houseEdgePercent = cfg.houseEdgePercent,
+                    onWinReset = bot.onWinReset,
+                    onWinIncreasePercent = bot.onWinIncreaseText.toDoubleOrNull() ?: 0.0,
+                    onLossReset = bot.onLossReset,
+                    onLossIncreasePercent = bot.onLossIncreaseText.toDoubleOrNull() ?: 100.0,
+                    maxProgressionLosses = if (recovery.insuranceCapEnabled) recovery.maxProgressionLosses else 0,
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    isRunningStressTest = false,
+                    stressTestResult = result,
+                    statusMessage = if (result.busted) {
+                        "Stress test busted at roll #${result.bustedAtRoll}"
+                    } else {
+                        "10,000-roll stress test survived (worst streak ${result.worstLossStreak}L)"
+                    },
+                )
+            }
+        }
+    }
+
+    fun exportConfigJson(): String {
+        val ui = _uiState.value
+        return AutomationRuleEvaluator.exportConfigToJson(
+            settings = settings.value,
+            resetRules = ui.resetSeedRules,
+            zigZagRules = ui.zigZagRules,
+            botSpeed = ui.botSpeedConfig,
+        )
+    }
+
+    fun importConfigJson(rawJson: String) {
+        val map = AutomationRuleEvaluator.parseConfigJson(rawJson)
+        if (map == null) {
+            postStatus("Invalid JSON configuration")
+            return
+        }
+        viewModelScope.launch {
+            val cur = settings.value
+            val domain = map["siteDomain"]?.takeIf { it.isNotBlank() } ?: cur.siteDomain
+            val edge = map["houseEdgePercent"]?.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: cur.houseEdgePercent
+            val delayMs = map["betDelayMs"]?.toLongOrNull()?.coerceIn(50L, 5000L) ?: cur.betDelayMs
+            val cooldownHrs = map["cooldownHours"]?.toIntOrNull()?.coerceIn(1, 72) ?: cur.cooldownHours
+            val floor = map["bankrollFloor"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: cur.bankrollFloor
+            val trailingOn = map["trailingStopEnabled"]?.toBooleanStrictOrNull() ?: cur.trailingStopEnabled
+            val trailingPct = map["trailingStopPullbackPercent"]?.toIntOrNull()?.coerceIn(5, 95) ?: cur.trailingStopPullbackPercent
+            val dailyLoss = map["dailyMaxLoss"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: cur.dailyMaxLoss
+            val weeklyLoss = map["weeklyMaxLoss"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: cur.weeklyMaxLoss
+            settingsStore.updateSiteConfig(cur.sitePlatform, domain, cur.siteAccessToken, edge, delayMs)
+            settingsStore.setCooldownHours(cooldownHrs)
+            settingsStore.updateExtendedGuards(floor, trailingOn, trailingPct, dailyLoss, weeklyLoss, cur.winGoalLockEnabled, cur.dailyWinGoalTarget)
+            postStatus("Configuration imported successfully")
+        }
+    }
+
+    // --- Provably Fair Seed Controls ---
+
+    fun updateClientSeed(newClientSeed: String) {
+        val trimmed = newClientSeed.trim()
+        if (trimmed.isEmpty()) {
+            postStatus("Client seed cannot be empty")
+            return
+        }
+        _uiState.update { state -> state.copy(seedState = state.seedState.copy(clientSeed = trimmed)) }
+        postStatus("Client seed updated")
+    }
+
+    fun rotateSeedPair(customClientSeed: String? = null, silent: Boolean = false) {
+        val current = _uiState.value.seedState
+        val newServer = ProvablyFairEngine.generateServerSeed()
+        val newClient = customClientSeed?.trim()?.takeIf { it.isNotEmpty() } ?: ProvablyFairEngine.generateClientSeed()
+        _uiState.update { state ->
+            state.copy(
+                seedState = SeedState(
+                    serverSeed = newServer,
+                    serverSeedHash = ProvablyFairEngine.sha256(newServer),
+                    clientSeed = newClient,
+                    nonce = 0L,
+                    previousServerSeed = current.serverSeed,
+                    previousServerSeedHash = current.serverSeedHash,
+                    previousClientSeed = current.clientSeed,
+                    previousNonce = current.nonce,
+                ),
+                verify = state.verify.copy(
+                    serverSeed = current.serverSeed,
+                    clientSeed = current.clientSeed,
+                    nonceText = max(1L, current.nonce).toString(),
+                ),
+            )
+        }
+        if (!silent) postStatus("Seed pair rotated. Previous server seed revealed.")
+    }
+
+    // --- Manual Tab Updates ---
+
+    fun updateManualChance(chance: Double) {
+        val safe = chance.coerceIn(ProvablyFairEngine.MIN_WIN_CHANCE, ProvablyFairEngine.MAX_WIN_CHANCE)
+        _uiState.update { it.copy(manual = it.manual.copy(winChance = ProvablyFairEngine.round4(safe))) }
+    }
+
+    fun updateManualMultiplier(multiplier: Double) {
+        val chance = ProvablyFairEngine.chanceFromMultiplier(multiplier, settings.value.houseEdgePercent)
+        _uiState.update { it.copy(manual = it.manual.copy(winChance = chance)) }
+    }
+
+    fun updateManualTarget(target: Double) {
+        val chance = ProvablyFairEngine.chanceFromTarget(target, _uiState.value.manual.isRollOver)
+        _uiState.update { it.copy(manual = it.manual.copy(winChance = chance)) }
+    }
+
+    fun flipManualRollOver() {
+        _uiState.update { it.copy(manual = it.manual.copy(isRollOver = !it.manual.isRollOver)) }
+    }
+
+    fun updateManualBetAmountText(text: String) {
+        _uiState.update { it.copy(manual = it.manual.copy(betAmountText = text)) }
+    }
+
+    fun halveManualBet() {
+        val next = (_uiState.value.manual.betAmount / 2.0).coerceAtLeast(0.00000001)
+        _uiState.update { it.copy(manual = it.manual.copy(betAmountText = Formatters.crypto8(next))) }
+    }
+
+    fun doubleManualBet() {
+        val balance = settings.value.balance
+        val current = _uiState.value.manual.betAmount.coerceAtLeast(0.00000001)
+        val next = (current * 2.0).coerceAtMost(max(balance, current))
+        _uiState.update { it.copy(manual = it.manual.copy(betAmountText = Formatters.crypto8(next))) }
+    }
+
+    fun applyManualBalancePercent(percentText: String) {
+        val pct = percentText.toDoubleOrNull()?.coerceIn(0.0, 100.0)
+        val balance = settings.value.balance
+        _uiState.update { state ->
+            val updatedAmount = if (pct != null && balance > 0.0) {
+                Formatters.crypto8((balance * pct / 100.0).coerceAtLeast(0.0))
+            } else {
+                state.manual.betAmountText
+            }
+            state.copy(manual = state.manual.copy(betPercentText = percentText, betAmountText = updatedAmount))
+        }
+    }
+
+    fun updateManualTargetProfit(text: String) {
+        _uiState.update { it.copy(manual = it.manual.copy(targetProfitText = text)) }
+    }
+
+    fun toggleManualGraph() {
+        _uiState.update { it.copy(manual = it.manual.copy(showGraph = !it.manual.showGraph)) }
+    }
+
+    fun placeManualBet(bypassHighBetConfirm: Boolean = false) {
+        if (_uiState.value.manualCooldownRemainingMs > 0L) {
+            return
+        }
+        val currentSettings = settings.value
+        val manual = _uiState.value.manual
+        val bet = manual.betAmount
+        if (bet <= 0.0) {
+            postStatus("Enter a bet amount greater than 0")
+            return
+        }
+        checkPreBetSafetyGuard(bet)?.let { reason ->
+            postStatus(reason)
+            return
+        }
+        if (bet > currentSettings.balance) {
+            postStatus("Insufficient balance")
+            return
+        }
+        if (currentSettings.maxBetLimit > 0.0 && bet > currentSettings.maxBetLimit) {
+            postStatus("Blocked by Max Bet Limit (${Formatters.crypto8(currentSettings.maxBetLimit)})")
+            return
+        }
+        if (currentSettings.confirmHighBets && !bypassHighBetConfirm && currentSettings.balance > 0.0 && bet >= currentSettings.balance * 0.10) {
+            _uiState.update { it.copy(pendingHighBetConfirm = bet) }
+            return
+        }
+        _uiState.update { it.copy(pendingHighBetConfirm = null) }
+        val executed = executeSingleBet(BetMode.MANUAL, bet, manual.winChance, manual.isRollOver)
+        if (executed != null && currentSettings.manualBetDelaySec > 0.0) {
+            startManualDelayCountdown((currentSettings.manualBetDelaySec * 1000.0).toLong().coerceAtLeast(100L))
+        }
+    }
+
+    private fun startManualDelayCountdown(totalMs: Long) {
+        manualDelayJob?.cancel()
+        manualDelayJob = viewModelScope.launch {
+            val endTime = System.currentTimeMillis() + totalMs
+            while (isActive) {
+                val remaining = (endTime - System.currentTimeMillis()).coerceAtLeast(0L)
+                _uiState.update { it.copy(manualCooldownRemainingMs = remaining) }
+                if (remaining <= 0L) break
+                delay(minOf(100L, remaining))
+            }
+            _uiState.update { it.copy(manualCooldownRemainingMs = 0L) }
+        }
+    }
+
+    fun dismissHighBetConfirm() {
+        _uiState.update { it.copy(pendingHighBetConfirm = null) }
+    }
+
+    // --- Auto Tab Updates ---
+
+    fun updateAutoState(transform: (AutoBetState) -> AutoBetState) {
+        _uiState.update { it.copy(auto = transform(it.auto)) }
+    }
+
+    fun applyAutoBalancePercent(percentText: String) {
+        val pct = percentText.toDoubleOrNull()?.coerceIn(0.0, 100.0)
+        val balance = settings.value.balance
+        _uiState.update { state ->
+            val updatedAmount = if (pct != null && balance > 0.0) {
+                Formatters.crypto8((balance * pct / 100.0).coerceAtLeast(0.0))
+            } else {
+                state.auto.betAmountText
+            }
+            state.copy(auto = state.auto.copy(betPercentText = percentText, betAmountText = updatedAmount))
+        }
+    }
+
+    fun toggleAutobet() {
+        if (_uiState.value.auto.isRunning) {
+            stopAllRunners("Autobet stopped")
+            return
+        }
+        stopAllRunners(null)
+        val auto = _uiState.value.auto
+        val baseBet = auto.baseBetAmount
+        if (baseBet <= 0.0) {
+            postStatus("Enter a valid base bet amount")
+            return
+        }
+        checkPreBetSafetyGuard(baseBet)?.let { reason ->
+            postStatus(reason)
+            return
+        }
+        if (baseBet > settings.value.balance) {
+            postStatus("Insufficient balance to start Autobet")
+            return
+        }
+
+        _uiState.update { it.copy(auto = it.auto.copy(isRunning = true, betsPlacedInRun = 0, currentBetAmount = baseBet)) }
+        syncForegroundServiceForActiveRun(force = true)
+
+        activeRunnerJob = viewModelScope.launch {
+            var currentBet = baseBet
+            var runProfit = 0.0
+            var betsDone = 0
+            val maxBets = auto.numberOfBetsText.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val stopProfit = auto.stopOnProfitText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val stopLoss = auto.stopOnLossText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val targetProfit = auto.targetProfit
+            val onWinInc = auto.onWinIncreaseText.toDoubleOrNull() ?: 0.0
+            val onLossInc = auto.onLossIncreaseText.toDoubleOrNull() ?: 0.0
+
+            try {
+                while (isActive) {
+                    val cfg = settings.value
+                    val liveAuto = _uiState.value.auto
+                    if (!liveAuto.isRunning) break
+
+                    if (cfg.maxBetLimit > 0.0 && currentBet > cfg.maxBetLimit) currentBet = cfg.maxBetLimit
+                    if (currentBet <= 0.0 || currentBet > cfg.balance) {
+                        stopAllRunners("Autobet stopped: insufficient balance", emitStopAlert = true)
+                        break
+                    }
+
+                    val outcome = executeSingleBet(BetMode.AUTO, currentBet, liveAuto.winChance, liveAuto.isRollOver) ?: break
+                    betsDone++
+                    runProfit += outcome.profit
+
+                    currentBet = if (liveAuto.advancedEnabled) {
+                        if (outcome.isWin) {
+                            if (liveAuto.onWinReset) baseBet else currentBet * (1.0 + onWinInc / 100.0)
+                        } else {
+                            if (liveAuto.onLossReset) baseBet else currentBet * (1.0 + onLossInc / 100.0)
+                        }
+                    } else {
+                        baseBet
+                    }.coerceAtLeast(0.00000001)
+
+                    _uiState.update { it.copy(auto = it.auto.copy(betsPlacedInRun = betsDone, currentBetAmount = currentBet)) }
+
+                    val modeStats = _uiState.value.statsFor(BetMode.AUTO)
+                    val stopReason = checkPostRunStops(
+                        cfg = cfg,
+                        stats = modeStats,
+                        runProfit = runProfit,
+                        stopProfit = stopProfit,
+                        targetProfit = targetProfit,
+                        stopLoss = stopLoss,
+                        maxBets = maxBets,
+                        betsDone = betsDone,
+                    )
+                    if (stopReason != null) {
+                        stopAllRunners(stopReason, emitStopAlert = true)
+                        break
+                    }
+
+                    val delayMs = AutomationRuleEvaluator.computeDelayMs(_uiState.value.botSpeedConfig, cfg.betDelayMs)
+                    delay(delayMs)
+                }
+            } catch (_: CancellationException) {
+                // Clean cancellation
+            } finally {
+                _uiState.update { it.copy(auto = it.auto.copy(isRunning = false)) }
+                DiceBotForegroundService.stop(getApplication())
+            }
+        }
+    }
+
+    // --- Bot Tab Updates ---
+
+    fun updateBotState(transform: (BotControlState) -> BotControlState) {
+        _uiState.update { it.copy(bot = transform(it.bot)) }
+    }
+
+    fun applyBotBalancePercent(percentText: String) {
+        val pct = percentText.toDoubleOrNull()?.coerceIn(0.0, 100.0)
+        val balance = settings.value.balance
+        _uiState.update { state ->
+            val updatedAmount = if (pct != null && balance > 0.0) {
+                Formatters.crypto8((balance * pct / 100.0).coerceAtLeast(0.0))
+            } else {
+                state.bot.baseBetText
+            }
+            state.copy(bot = state.bot.copy(betPercentText = percentText, baseBetText = updatedAmount))
+        }
+    }
+
+    fun toggleBotRunner() {
+        if (_uiState.value.bot.isRunning) {
+            stopAllRunners("Bot stopped")
+            return
+        }
+        stopAllRunners(null)
+        val bot = _uiState.value.bot
+        val baseBet = bot.baseBetText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        if (baseBet <= 0.0 || baseBet > settings.value.balance) {
+            postStatus("Check Bot base bet and balance")
+            return
+        }
+        checkPreBetSafetyGuard(baseBet)?.let { reason ->
+            postStatus(reason)
+            return
+        }
+
+        appendBotLog("Started [${bot.activeStrategyName}] Base=${Formatters.crypto8(baseBet)}")
+        _uiState.update { it.copy(bot = it.bot.copy(isRunning = true, currentBetAmount = baseBet)) }
+        syncForegroundServiceForActiveRun(force = true)
+
+        activeRunnerJob = viewModelScope.launch {
+            var currentBet = baseBet
+            var runProfit = 0.0
+            var lossCounterForFlip = 0
+            var progressionLosses = 0
+            val baseChance = bot.winChance
+            val onWinInc = bot.onWinIncreaseText.toDoubleOrNull() ?: 0.0
+            val onLossInc = bot.onLossIncreaseText.toDoubleOrNull() ?: 100.0
+            val switchStreak = bot.switchOnLossStreakText.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val stopProfit = bot.stopOnProfitText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val stopLoss = bot.stopOnLossText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+
+            try {
+                while (isActive) {
+                    val cfg = settings.value
+                    val liveBot = _uiState.value.bot
+                    val recovery = _uiState.value.advancedRecovery
+                    if (!liveBot.isRunning) break
+
+                    // Pre-Bet Preroll Mode: bet tiny unit until N consecutive losses before scaling
+                    val betToPlace = if (recovery.prerollEnabled && progressionLosses < recovery.prerollLossesBeforeScale) {
+                        (baseBet * 0.05).coerceAtLeast(0.00000001)
+                    } else {
+                        currentBet
+                    }.let { b ->
+                        if (cfg.maxBetLimit > 0.0 && b > cfg.maxBetLimit) cfg.maxBetLimit else b
+                    }
+
+                    // Chance Shifting / Adaptive Payout
+                    val activeChance = if (recovery.chanceShiftingEnabled && progressionLosses >= recovery.shiftAfterLosses) {
+                        recovery.shiftedChance
+                    } else {
+                        liveBot.winChance
+                    }
+
+                    if (betToPlace > cfg.balance) {
+                        appendBotLog("Stopped: balance below next bet")
+                        stopAllRunners("Bot stopped: insufficient balance", emitStopAlert = true)
+                        break
+                    }
+
+                    val outcome = executeSingleBet(BetMode.BOT, betToPlace, activeChance, liveBot.isRollOver) ?: break
+                    runProfit += outcome.profit
+
+                    if (outcome.isWin) {
+                        lossCounterForFlip = 0
+                        progressionLosses = 0
+                        currentBet = if (liveBot.onWinReset) baseBet else currentBet * (1.0 + onWinInc / 100.0)
+                        if (recovery.chanceShiftingEnabled && liveBot.winChance != baseChance) {
+                            _uiState.update { s -> s.copy(bot = s.bot.copy(winChance = baseChance)) }
+                        }
+                    } else {
+                        lossCounterForFlip++
+                        progressionLosses++
+                        currentBet = when {
+                            liveBot.onLossReset -> baseBet
+                            recovery.insuranceCapEnabled && progressionLosses >= recovery.maxProgressionLosses -> {
+                                appendBotLog("Insurance cap reached (${recovery.maxProgressionLosses}L)")
+                                if (recovery.insuranceResetToBase) baseBet else currentBet
+                            }
+                            else -> currentBet * (1.0 + onLossInc / 100.0)
+                        }
+                        if (switchStreak > 0 && lossCounterForFlip >= switchStreak) {
+                            lossCounterForFlip = 0
+                            _uiState.update { s -> s.copy(bot = s.bot.copy(isRollOver = !s.bot.isRollOver)) }
+                            appendBotLog("Flipped Over/Under after $switchStreak losses")
+                        }
+                        if (recovery.pauseOnStreakEnabled && recovery.pauseAfterLosses > 0 && progressionLosses % recovery.pauseAfterLosses == 0) {
+                            appendBotLog("Micro-break: pausing ${recovery.pauseDurationSeconds}s after ${progressionLosses}L")
+                            delay(recovery.pauseDurationSeconds.coerceIn(1, 60) * 1000L)
+                        }
+                    }
+                    currentBet = currentBet.coerceAtLeast(0.00000001)
+                    _uiState.update { it.copy(bot = it.bot.copy(currentBetAmount = currentBet)) }
+
+                    val stats = _uiState.value.statsFor(BetMode.BOT)
+                    if (recovery.wagerRaceEnabled && recovery.wagerRaceTarget > 0.0 && stats.wagered >= recovery.wagerRaceTarget) {
+                        appendBotLog("Wager Race target reached (${Formatters.crypto8(stats.wagered)})")
+                        stopAllRunners("Wager Race milestone reached!", emitStopAlert = true)
+                        break
+                    }
+
+                    val stopReason = checkPostRunStops(
+                        cfg = cfg,
+                        stats = stats,
+                        runProfit = runProfit,
+                        stopProfit = stopProfit,
+                        targetProfit = liveBot.targetProfitText.toDoubleOrNull() ?: 0.0,
+                        stopLoss = stopLoss,
+                        maxBets = 0,
+                        betsDone = stats.totalBets,
+                    )
+                    if (stopReason != null) {
+                        appendBotLog(stopReason)
+                        stopAllRunners(stopReason, emitStopAlert = true)
+                        break
+                    }
+
+                    val botSpeed = _uiState.value.botSpeedConfig
+                    val delayMs = if (botSpeed.enabled) {
+                        AutomationRuleEvaluator.computeDelayMs(botSpeed, cfg.betDelayMs)
+                    } else {
+                        (1000.0 / liveBot.betsPerSecond.coerceIn(1f, 20f)).toLong().coerceAtLeast(45L)
+                    }
+                    delay(delayMs)
+                }
+            } catch (_: CancellationException) {
+                // Clean cancellation
+            } finally {
+                _uiState.update { it.copy(bot = it.bot.copy(isRunning = false)) }
+                DiceBotForegroundService.stop(getApplication())
+            }
+        }
+    }
+
+    private fun appendBotLog(message: String) {
+        _uiState.update { state -> state.copy(bot = state.bot.copy(logs = (state.bot.logs + message).takeLast(30))) }
+    }
+
+    // --- Script Tab Updates ---
+
+    fun updateScriptCode(code: String) {
+        _uiState.update { it.copy(script = it.script.copy(code = code)) }
+    }
+
+    fun updateScriptName(name: String) {
+        _uiState.update { it.copy(script = it.script.copy(scriptName = name)) }
+    }
+
+    fun loadSavedScript(script: SavedScriptEntity) {
+        stopAllRunners(null)
+        _uiState.update {
+            it.copy(script = it.script.copy(scriptName = script.name, code = script.code, logs = listOf("Loaded script: ${script.name}")))
+        }
+    }
+
+    fun saveCurrentScript() {
+        val current = _uiState.value.script
+        val name = current.scriptName.trim().ifEmpty { "Custom Script" }
+        viewModelScope.launch(Dispatchers.IO) {
+            scriptDao.insert(SavedScriptEntity(name = name, code = current.code))
+        }
+        postStatus("Script '$name' saved")
+    }
+
+    fun toggleScriptGraph() {
+        _uiState.update { it.copy(script = it.script.copy(showGraph = !it.script.showGraph)) }
+    }
+
+    fun toggleBotGraph() {
+        _uiState.update { it.copy(bot = it.bot.copy(showGraph = !it.bot.showGraph)) }
+    }
+
+    fun toggleScriptRunner() {
+        if (_uiState.value.script.isRunning) {
+            stopAllRunners("Script stopped")
+            return
+        }
+        stopAllRunners(null)
+        val code = _uiState.value.script.code
+        val execState = ScriptExecutionState(balance = settings.value.balance)
+        try {
+            DiceScriptEngine.initialize(code, execState)
+        } catch (e: Exception) {
+            postStatus("Script syntax error: ${e.message ?: "invalid expression"}")
+            return
+        }
+        checkPreBetSafetyGuard(execState.nextbet)?.let { reason ->
+            postStatus(reason)
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                script = it.script.copy(
+                    isRunning = true,
+                    currentBet = execState.nextbet,
+                    currentChance = execState.chance,
+                    logs = listOf("Running '${it.script.scriptName}' (basebet=${Formatters.crypto8(execState.basebet)}, chance=${execState.chance}%)"),
+                ),
+            )
+        }
+        syncForegroundServiceForActiveRun(force = true)
+
+        activeRunnerJob = viewModelScope.launch {
+            try {
+                while (isActive && !execState.shouldStop) {
+                    val cfg = settings.value
+                    if (!_uiState.value.script.isRunning) break
+
+                    var nextBet = execState.nextbet
+                    if (cfg.maxBetLimit > 0.0 && nextBet > cfg.maxBetLimit) nextBet = cfg.maxBetLimit
+                    if (nextBet <= 0.0 || nextBet > cfg.balance) {
+                        appendScriptLog("Stopped: insufficient balance")
+                        stopAllRunners("Script stopped: insufficient balance", emitStopAlert = true)
+                        break
+                    }
+
+                    val outcome = executeSingleBet(BetMode.SCRIPT, nextBet, execState.chance, execState.bethigh) ?: break
+                    execState.previousbet = nextBet
+                    execState.win = outcome.isWin
+                    execState.lastroll = outcome.rolledNumber
+                    execState.currentprofit = outcome.profit
+                    execState.profit += outcome.profit
+                    execState.balance = outcome.balanceAfter
+                    execState.bets++
+                    if (outcome.isWin) {
+                        execState.wins++
+                        execState.currentstreak = if (execState.currentstreak > 0) execState.currentstreak + 1 else 1
+                    } else {
+                        execState.losses++
+                        execState.currentstreak = if (execState.currentstreak < 0) execState.currentstreak - 1 else -1
+                    }
+
+                    val prevLogCount = execState.logs.size
+                    DiceScriptEngine.stepDoBet(code, execState)
+                    if (execState.shouldResetSeed) rotateSeedPair(silent = true)
+                    if (execState.logs.size > prevLogCount) {
+                        execState.logs.subList(prevLogCount, execState.logs.size).forEach { appendScriptLog(it) }
+                    }
+
+                    _uiState.update {
+                        it.copy(script = it.script.copy(currentBet = execState.nextbet, currentChance = execState.chance))
+                    }
+
+                    val stats = _uiState.value.statsFor(BetMode.SCRIPT)
+                    val stopReason = checkPostRunStops(
+                        cfg = cfg,
+                        stats = stats,
+                        runProfit = execState.profit,
+                        stopProfit = execState.targetprofit,
+                        targetProfit = execState.targetprofit,
+                        stopLoss = execState.stoploss,
+                        maxBets = 0,
+                        betsDone = execState.bets,
+                    )
+                    if (stopReason != null) {
+                        appendScriptLog(stopReason)
+                        stopAllRunners(stopReason, emitStopAlert = true)
+                        break
+                    }
+
+                    val delayMs = AutomationRuleEvaluator.computeDelayMs(_uiState.value.botSpeedConfig, cfg.betDelayMs)
+                    delay(delayMs)
+                }
+            } catch (_: CancellationException) {
+                // Clean stop
+            } catch (e: Exception) {
+                appendScriptLog("Script stopped: ${e.message ?: "runtime guard"}")
+            } finally {
+                _uiState.update { it.copy(script = it.script.copy(isRunning = false)) }
+                DiceBotForegroundService.stop(getApplication())
+            }
+        }
+    }
+
+    private fun appendScriptLog(message: String) {
+        _uiState.update { state -> state.copy(script = state.script.copy(logs = (state.script.logs + message).takeLast(30))) }
+    }
+
+    // --- Strategy & Verify & History ---
+
+    fun applyStrategyToAuto(strategy: StrategyEntity) {
+        val balance = settings.value.balance
+        val baseBet = if (balance > 0.0) (balance * strategy.baseBetPercent / 100.0).coerceAtLeast(0.00000001) else 0.01
+        stopAllRunners(null)
+        applyStrategyExtras(strategy)
+        _uiState.update { state ->
+            state.copy(
+                selectedTab = DiceTab.AUTO,
+                auto = state.auto.copy(
+                    winChance = strategy.winChance,
+                    isRollOver = strategy.isRollOver,
+                    betPercentText = strategy.baseBetPercent.toString(),
+                    betAmountText = Formatters.crypto8(baseBet),
+                    numberOfBetsText = strategy.targetBetsCount.coerceAtLeast(0).toString(),
+                    advancedEnabled = true,
+                    onWinReset = strategy.onWinReset,
+                    onWinIncreaseText = strategy.onWinIncreasePercent.toString(),
+                    onLossReset = strategy.onLossReset,
+                    onLossIncreaseText = strategy.onLossIncreasePercent.toString(),
+                    stopOnProfitText = Formatters.crypto8(strategy.stopOnProfit),
+                    stopOnLossText = Formatters.crypto8(strategy.stopOnLoss),
+                    targetProfitText = Formatters.crypto8(strategy.stopOnProfit),
+                ),
+            )
+        }
+        postStatus("Applied '${strategy.name}' to Auto")
+    }
+
+    fun applyStrategyToBot(strategy: StrategyEntity) {
+        val balance = settings.value.balance
+        val baseBet = if (balance > 0.0) (balance * strategy.baseBetPercent / 100.0).coerceAtLeast(0.00000001) else 0.01
+        stopAllRunners(null)
+        applyStrategyExtras(strategy)
+        _uiState.update { state ->
+            state.copy(
+                selectedTab = DiceTab.BOT,
+                bot = state.bot.copy(
+                    activeStrategyName = strategy.name,
+                    winChance = strategy.winChance,
+                    isRollOver = strategy.isRollOver,
+                    betPercentText = strategy.baseBetPercent.toString(),
+                    baseBetText = Formatters.crypto8(baseBet),
+                    onWinReset = strategy.onWinReset,
+                    onWinIncreaseText = strategy.onWinIncreasePercent.toString(),
+                    onLossReset = strategy.onLossReset,
+                    onLossIncreaseText = strategy.onLossIncreasePercent.toString(),
+                    switchOnLossStreakText = strategy.switchOnLossStreak.toString(),
+                    stopOnProfitText = Formatters.crypto8(strategy.stopOnProfit),
+                    stopOnLossText = Formatters.crypto8(strategy.stopOnLoss),
+                    targetProfitText = Formatters.crypto8(strategy.stopOnProfit),
+                    betsPerSecond = strategy.betsPerSecond.coerceIn(1f, 20f),
+                ),
+            )
+        }
+        postStatus("Applied '${strategy.name}' to Bot")
+    }
+
+    private fun applyStrategyExtras(strategy: StrategyEntity) {
+        val sys = BettingSystemType.fromName(strategy.bettingSystem)
+        viewModelScope.launch {
+            settingsStore.setActiveBettingSystem(sys)
+            if (strategy.maxBetCap > 0.0 || strategy.maxConsecutiveLossesStop > 0) {
+                val cur = settings.value
+                settingsStore.updateSafetySettings(
+                    maxBetLimit = if (strategy.maxBetCap > 0.0) strategy.maxBetCap else cur.maxBetLimit,
+                    globalStopLoss = cur.globalStopLoss,
+                    maxLossStreakStop = if (strategy.maxConsecutiveLossesStop > 0) strategy.maxConsecutiveLossesStop else cur.maxLossStreakStop,
+                    confirmHighBets = cur.confirmHighBets,
+                    betDelayMs = cur.betDelayMs,
+                    manualBetDelaySec = cur.manualBetDelaySec,
+                )
+            }
+        }
+        if (strategy.resetSeedEveryBets > 0) {
+            _uiState.update {
+                it.copy(
+                    resetSeedRules = it.resetSeedRules.copy(
+                        afterBetsEnabled = true,
+                        afterBetsCount = strategy.resetSeedEveryBets,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun saveStrategy(strategy: StrategyEntity) {
+        viewModelScope.launch(Dispatchers.IO) { strategyDao.insert(strategy) }
+        postStatus("Strategy '${strategy.name}' saved")
+    }
+
+    fun deleteStrategy(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { strategyDao.deleteById(id) }
+        postStatus("Strategy deleted")
+    }
+
+    fun updateVerifyInputs(serverSeed: String, clientSeed: String, nonceText: String) {
+        _uiState.update { it.copy(verify = it.verify.copy(serverSeed = serverSeed, clientSeed = clientSeed, nonceText = nonceText)) }
+    }
+
+    fun runVerification() {
+        val input = _uiState.value.verify
+        if (input.serverSeed.isBlank() || input.clientSeed.isBlank()) {
+            postStatus("Enter both Server Seed and Client Seed")
+            return
+        }
+        val nonce = input.nonceText.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val result = ProvablyFairEngine.computeRoll(input.serverSeed.trim(), input.clientSeed.trim(), nonce)
+        _uiState.update { it.copy(verify = it.verify.copy(result = result)) }
+    }
+
+    fun openHistoryBetInVerifier(record: BetRecordEntity) {
+        val seed = _uiState.value.seedState
+        val resolved = when (record.serverSeedHash) {
+            seed.previousServerSeedHash -> seed.previousServerSeed ?: ""
+            seed.serverSeedHash -> seed.serverSeed
+            else -> ""
+        }
+        val result = if (resolved.isNotEmpty()) ProvablyFairEngine.computeRoll(resolved, record.clientSeed, record.nonce) else null
+        _uiState.update {
+            it.copy(
+                selectedTab = DiceTab.VERIFY,
+                verify = VerifyInputState(resolved, record.clientSeed, record.nonce.toString(), result),
+            )
+        }
+    }
+
+    fun resetModeStats(mode: BetMode) {
+        _uiState.update { state ->
+            val updated = state.modeStats.toMutableMap()
+            updated[mode] = ModeStats()
+            state.copy(modeStats = updated)
+        }
+        postStatus("${mode.label} stats reset")
+    }
+
+    fun clearAllHistory() {
+        viewModelScope.launch(Dispatchers.IO) { betHistoryDao.clearAll() }
+        postStatus("Bet history cleared")
+    }
+
+    fun stopAllRunners(reason: String? = null, emitStopAlert: Boolean = false) {
+        activeRunnerJob?.cancel()
+        activeRunnerJob = null
+        DiceBotForegroundService.stop(getApplication())
+        eventCounter++
+        _uiState.update { state ->
+            state.copy(
+                auto = state.auto.copy(isRunning = false),
+                bot = state.bot.copy(isRunning = false),
+                script = state.script.copy(isRunning = false),
+                lastStopAlertEventId = if (emitStopAlert) eventCounter else state.lastStopAlertEventId,
+            )
+        }
+        if (reason != null) {
+            postStatus(reason)
+            if (emitStopAlert && settings.value.alertsWebhookEnabled) {
+                val cfg = settings.value
+                viewModelScope.launch {
+                    siteApiRepository.sendStopAlert(cfg.webhookUrl, cfg.telegramBotToken, cfg.telegramChatId, reason)
+                }
+            }
+        }
+    }
+
+    // --- Safety & Core Bet Execution ---
+
+    private fun triggerCooldown(hours: Int, reason: String) {
+        val durationMs = hours.coerceIn(1, 72) * 3600_000L
+        val until = System.currentTimeMillis() + durationMs
+        stopAllRunners(null, emitStopAlert = true)
+        viewModelScope.launch { settingsStore.activateCooldown(until, reason) }
+        val block = PlayBlockStatus(
+            isBlocked = true,
+            title = "Cooldown Period Active",
+            reason = reason,
+            remainingText = SafetyGuardEngine.formatDurationRemaining(durationMs),
+        )
+        _uiState.update { it.copy(playBlockStatus = block, statusMessage = "$reason (${hours}h cooldown)") }
+    }
+
+    private fun triggerUntilMidnightLock(reason: String) {
+        val cal = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val until = cal.timeInMillis
+        val durationMs = (until - System.currentTimeMillis()).coerceAtLeast(60_000L)
+        stopAllRunners(null, emitStopAlert = true)
+        viewModelScope.launch { settingsStore.activateCooldown(until, reason) }
+        val block = PlayBlockStatus(
+            isBlocked = true,
+            title = "Win-Goal Vault Lock Active",
+            reason = reason,
+            remainingText = SafetyGuardEngine.formatDurationRemaining(durationMs),
+        )
+        _uiState.update { it.copy(playBlockStatus = block, statusMessage = reason) }
+    }
+
+    private fun checkPreBetSafetyGuard(betAmount: Double): String? {
+        val cfg = settings.value
+        val block = evaluateBlockFor(cfg)
+        if (block.isBlocked) {
+            _uiState.update { it.copy(playBlockStatus = block) }
+            return "${block.title}: ${block.reason}"
+        }
+        if (cfg.playWithTenPercentBalance) {
+            val maxSingleBet = cfg.balance * 0.10
+            if (betAmount > maxSingleBet + 1e-9) {
+                return "10% Balance Rule: Max bet is ${Formatters.crypto8(maxSingleBet)} ${cfg.selectedCoin.symbol}"
+            }
+            if (cfg.referenceBalance > 0.0 && cfg.balance <= cfg.referenceBalance * 0.90) {
+                return "10% Balance Rule: 10% play budget reached (90% protected)"
+            }
+        }
+        if (cfg.bankrollFloor > 0.0 && (cfg.balance - betAmount) < cfg.bankrollFloor) {
+            return "Bankroll Floor Guard: Cannot drop below ${Formatters.crypto8(cfg.bankrollFloor)} ${cfg.selectedCoin.symbol}"
+        }
+        if (cfg.dailyMaxLoss > 0.0 && -cfg.dailyNetProfit >= cfg.dailyMaxLoss) {
+            return "Daily Max Loss budget reached (${Formatters.crypto8(cfg.dailyMaxLoss)})"
+        }
+        if (cfg.weeklyMaxLoss > 0.0 && -cfg.weeklyNetProfit >= cfg.weeklyMaxLoss) {
+            return "Weekly Max Loss budget reached (${Formatters.crypto8(cfg.weeklyMaxLoss)})"
+        }
+        return null
+    }
+
+    private fun checkPostRunStops(
+        cfg: AppSettings,
+        stats: ModeStats,
+        runProfit: Double,
+        stopProfit: Double,
+        targetProfit: Double,
+        stopLoss: Double,
+        maxBets: Int,
+        betsDone: Int,
+    ): String? {
+        if (maxBets > 0 && betsDone >= maxBets) return "Run completed ($betsDone bets)"
+        if (stopProfit > 0.0 && runProfit >= stopProfit) return "Stop on Profit reached (+${Formatters.crypto8(runProfit)})"
+        if (targetProfit > 0.0 && stats.profit >= targetProfit) return "Target Profit reached"
+        if (stopLoss > 0.0 && -runProfit >= stopLoss) return "Stop on Loss triggered"
+        if (cfg.globalStopLoss > 0.0 && -runProfit >= cfg.globalStopLoss) return "Global Stop Loss triggered"
+        if (cfg.maxLossStreakStop > 0 && stats.greyStreak >= cfg.maxLossStreakStop) {
+            return "Max Loss Streak (${cfg.maxLossStreakStop}) triggered"
+        }
+        if (AutomationRuleEvaluator.isTrailingStopTriggered(cfg.trailingStopEnabled, cfg.trailingStopPullbackPercent, stats.peakProfit, stats.profit)) {
+            return "Trailing Stop-Profit Lock-In (${cfg.trailingStopPullbackPercent}% pullback from peak)"
+        }
+        return null
+    }
+
+    private fun executeSingleBet(
+        mode: BetMode,
+        betAmount: Double,
+        winChance: Double,
+        isRollOver: Boolean,
+    ): BetRecordEntity? {
+        val currentSettings = settings.value
+        checkPreBetSafetyGuard(betAmount)?.let { reason ->
+            postStatus(reason)
+            return null
+        }
+
+        val currentBalance = currentSettings.balance
+        if (betAmount <= 0.0 || betAmount > currentBalance) return null
+
+        val safeChance = winChance.coerceIn(ProvablyFairEngine.MIN_WIN_CHANCE, ProvablyFairEngine.MAX_WIN_CHANCE)
+        val multiplier = ProvablyFairEngine.multiplierFromChance(safeChance, currentSettings.houseEdgePercent)
+        val target = ProvablyFairEngine.targetFromChance(safeChance, isRollOver)
+
+        val seedState = _uiState.value.seedState
+        val nextNonce = seedState.nonce + 1L
+        val verification = ProvablyFairEngine.computeRoll(seedState.serverSeed, seedState.clientSeed, nextNonce)
+        val rolled = verification.roll
+        val isWin = ProvablyFairEngine.isWinningRoll(rolled, target, isRollOver)
+        val profit = if (isWin) ProvablyFairEngine.profitOnWin(betAmount, multiplier) else -betAmount
+        val newBalance = (currentBalance + profit).coerceAtLeast(0.0)
+
+        viewModelScope.launch {
+            settingsStore.setBalance(newBalance)
+            settingsStore.recordNetDelta(profit)
+        }
+
+        val record = BetRecordEntity(
+            mode = mode.name,
+            coinSymbol = currentSettings.selectedCoin.symbol,
+            betAmount = betAmount,
+            multiplier = multiplier,
+            winChance = safeChance,
+            target = target,
+            isRollOver = isRollOver,
+            rolledNumber = rolled,
+            isWin = isWin,
+            profit = profit,
+            balanceAfter = newBalance,
+            serverSeedHash = seedState.serverSeedHash,
+            clientSeed = seedState.clientSeed,
+            nonce = nextNonce,
+        )
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                betHistoryDao.insertBet(record)
+            } catch (_: Exception) {
+                // Never crash on DB write
+            }
+        }
+
+        rollSequenceCounter++
+        val outcomePill = RollOutcome(id = rollSequenceCounter, value = rolled, isWin = isWin)
+        var computedNewModeProfit = 0.0
+        var computedGreenStreak = 0
+        var computedGreyStreak = 0
+
+        _uiState.update { state ->
+            val currentStats = state.statsFor(mode)
+            val newGreenStreak = if (isWin) currentStats.greenStreak + 1 else 0
+            val newGreyStreak = if (!isWin) currentStats.greyStreak + 1 else 0
+            val newProfit = currentStats.profit + profit
+            val newPeak = max(currentStats.peakProfit, newProfit)
+            computedNewModeProfit = newProfit
+            computedGreenStreak = newGreenStreak
+            computedGreyStreak = newGreyStreak
+
+            val updatedStats = currentStats.copy(
+                profit = newProfit,
+                peakProfit = newPeak,
+                wagered = currentStats.wagered + betAmount,
+                wins = currentStats.wins + if (isWin) 1 else 0,
+                losses = currentStats.losses + if (!isWin) 1 else 0,
+                greenStreak = newGreenStreak,
+                maxGreenStreak = max(currentStats.maxGreenStreak, newGreenStreak),
+                greyStreak = newGreyStreak,
+                maxGreyStreak = max(currentStats.maxGreyStreak, newGreyStreak),
+                lastRoll = rolled,
+                lastRollWin = isWin,
+                last20Rolls = (listOf(outcomePill) + currentStats.last20Rolls).take(20),
+                profitHistory = appendProfitPoint(currentStats.profitHistory, newProfit),
+            )
+
+            val newMap = state.modeStats.toMutableMap()
+            newMap[mode] = updatedStats
+            eventCounter++
+
+            state.copy(
+                seedState = state.seedState.copy(nonce = nextNonce),
+                modeStats = newMap,
+                lastWinEventId = if (isWin) eventCounter else state.lastWinEventId,
+            )
+        }
+
+        // Evaluate Screenshot 1 Reset Seed (7 rules) & Zig Zag / High Low (5 rules)
+        val eval = AutomationRuleEvaluator.evaluateAfterBet(
+            isWin = isWin,
+            betProfit = profit,
+            currentWinStreak = computedGreenStreak,
+            currentLossStreak = computedGreyStreak,
+            counters = ruleCounters,
+            resetRules = _uiState.value.resetSeedRules,
+            zigZagRules = _uiState.value.zigZagRules,
+        )
+        ruleCounters = eval.updatedCounters
+        if (eval.shouldResetSeed) {
+            rotateSeedPair(silent = true)
+            if (mode == BetMode.BOT) appendBotLog(eval.resetReason ?: "Seed rotated")
+        }
+        if (eval.shouldFlipHighLow) {
+            when (mode) {
+                BetMode.MANUAL -> flipManualRollOver()
+                BetMode.AUTO -> updateAutoState { it.copy(isRollOver = !it.isRollOver) }
+                BetMode.BOT -> {
+                    updateBotState { it.copy(isRollOver = !it.isRollOver) }
+                    appendBotLog(eval.flipReason ?: "ZigZag flipped")
+                }
+                BetMode.SCRIPT -> Unit
+            }
+        }
+
+        // Tilt warning check
+        if (currentSettings.tiltWarnLosses > 0 && computedGreyStreak == currentSettings.tiltWarnLosses) {
+            postStatus("Tilt Warning: $computedGreyStreak losses in a row — consider a short break")
+        }
+
+        // Auto-Vault excess profit check
+        if (currentSettings.autoVaultEnabled && currentSettings.autoVaultTriggerProfit > 0.0 && computedNewModeProfit >= currentSettings.autoVaultTriggerProfit) {
+            val excess = computedNewModeProfit * (currentSettings.autoVaultPercent / 100.0)
+            if (excess > 0.0 && excess <= newBalance) {
+                viewModelScope.launch { settingsStore.transferToVault(excess) }
+            }
+        }
+
+        // Post-bet Cooldown & Win-Goal Triggers
+        val uiNow = _uiState.value
+        val activeTargetProfit = when (mode) {
+            BetMode.MANUAL -> uiNow.manual.targetProfit
+            BetMode.AUTO -> uiNow.auto.targetProfit
+            BetMode.BOT -> uiNow.bot.targetProfitText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            BetMode.SCRIPT -> 0.0
+        }
+
+        val updatedDailyNet = currentSettings.dailyNetProfit + profit
+        if (currentSettings.winGoalLockEnabled && currentSettings.dailyWinGoalTarget > 0.0 && updatedDailyNet >= currentSettings.dailyWinGoalTarget) {
+            triggerUntilMidnightLock("Daily Win-Goal hit (+${Formatters.crypto8(updatedDailyNet)} ${currentSettings.selectedCoin.symbol}) — locked until midnight")
+        } else if (currentSettings.targetCooldownEnabled && activeTargetProfit > 0.0 && computedNewModeProfit >= activeTargetProfit) {
+            triggerCooldown(
+                hours = currentSettings.cooldownHours,
+                reason = "Target profit achieved (+${Formatters.crypto8(computedNewModeProfit)} ${currentSettings.selectedCoin.symbol})",
+            )
+        } else if (currentSettings.below80CooldownEnabled) {
+            val isBusted = newBalance <= 0.00000001
+            val isBelow80 = currentSettings.referenceBalance > 0.0 && newBalance < (currentSettings.referenceBalance * 0.80)
+            if (isBusted) {
+                triggerCooldown(currentSettings.cooldownHours, "Balance busted — safety cooldown started")
+            } else if (isBelow80) {
+                val pctRemaining = (newBalance / currentSettings.referenceBalance) * 100.0
+                triggerCooldown(currentSettings.cooldownHours, "Balance dropped below 80% (${Formatters.roll2(pctRemaining)}% remaining)")
+            }
+        }
+
+        // Keep persistent screen-off notification updated (throttled to ~1/sec)
+        if (mode != BetMode.MANUAL) {
+            syncForegroundServiceForActiveRun(force = false)
+        }
+
+        return record
+    }
+
+    private fun syncForegroundServiceForActiveRun(force: Boolean) {
+        val cfg = settings.value
+        if (!cfg.backgroundRunEnabled) return
+        val ui = _uiState.value
+        val activeMode = when {
+            ui.auto.isRunning -> BetMode.AUTO
+            ui.bot.isRunning -> BetMode.BOT
+            ui.script.isRunning -> BetMode.SCRIPT
+            else -> null
+        } ?: return
+
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastServiceUpdateMs) < 900L) return
+        lastServiceUpdateMs = now
+
+        val stats = ui.statsFor(activeMode)
+        val coin = cfg.selectedCoin.symbol
+        DiceBotForegroundService.startOrUpdate(
+            context = getApplication(),
+            modeLabel = activeMode.label,
+            balanceText = "${Formatters.crypto8(cfg.balance)} $coin",
+            profitText = Formatters.cryptoSigned8(stats.profit),
+            wins = stats.wins,
+            losses = stats.losses,
+        )
+    }
+
+    private fun appendProfitPoint(existing: List<Double>, newValue: Double): List<Double> {
+        val next = existing + newValue
+        if (next.size <= 240) return next
+        val sampled = ArrayList<Double>(125)
+        sampled.add(next.first())
+        for (i in 1 until next.size - 1 step 2) sampled.add(next[i])
+        sampled.add(next.last())
+        return sampled
+    }
+
+    private fun postStatus(message: String) {
+        _uiState.update { it.copy(statusMessage = message) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        activeRunnerJob?.cancel()
+        DiceBotForegroundService.stop(getApplication())
+    }
+}
