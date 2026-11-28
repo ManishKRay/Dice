@@ -147,8 +147,11 @@ fun DiceBotApp(
     var showSeedDialog by remember { mutableStateOf(false) }
     var showBalanceDialog by remember { mutableStateOf(false) }
 
-    val activeRate = rates[settings.selectedCoin]
-        ?: CoinRate(settings.selectedCoin.defaultUsdRate, settings.selectedCoin.defaultUsdRate * SupportedCoin.DEFAULT_USD_TO_INR)
+    val activeRate = rates[settings.selectedCoin] ?: if (settings.selectedCoin == SupportedCoin.INR) {
+        CoinRate(1.0 / SupportedCoin.DEFAULT_USD_TO_INR, 1.0)
+    } else {
+        CoinRate(settings.selectedCoin.defaultUsdRate, settings.selectedCoin.defaultUsdRate * SupportedCoin.DEFAULT_USD_TO_INR)
+    }
     val anyRunning = uiState.auto.isRunning || uiState.bot.isRunning || uiState.script.isRunning
     val activeRunningMode = when {
         uiState.bot.isRunning -> BetMode.BOT
@@ -558,6 +561,7 @@ fun DiceBotApp(
     if (showSeedDialog) {
         ClientSeedDialog(
             seedState = uiState.seedState,
+            siteConnection = uiState.siteConnection,
             onDismiss = { showSeedDialog = false },
             onUpdateClientSeed = viewModel::updateClientSeed,
             onRotateSeedPair = { custom -> viewModel.rotateSeedPair(custom) },
@@ -568,8 +572,12 @@ fun DiceBotApp(
         BalanceAndCoinDialog(
             settings = settings,
             rates = rates,
+            siteConnection = uiState.siteConnection,
             isRefreshingRates = uiState.isRefreshingRates,
+            isSyncingBalance = uiState.isConnectingSite,
             onRefreshRates = viewModel::refreshExchangeRates,
+            onSyncLiveBalance = { viewModel.syncLiveSiteBalance(silent = false) },
+            onOpenSiteLogin = { openRightDrawerAt(RightDrawerSection.SITE_API) },
             onSelectCoin = viewModel::selectCoin,
             onUpdateBalance = viewModel::updateBalance,
             onDismiss = { showBalanceDialog = false },

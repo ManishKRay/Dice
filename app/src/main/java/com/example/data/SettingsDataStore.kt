@@ -86,6 +86,7 @@ class SettingsDataStore(private val context: Context) {
         val BACKGROUND_RUN_ENABLED = booleanPreferencesKey("background_run_enabled")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
         val MANUAL_BET_DELAY_SEC = doublePreferencesKey("manual_bet_delay_sec")
+        val DEMO_BALANCE_CLEARED = booleanPreferencesKey("demo_balance_cleared_v1")
     }
 
     val settingsFlow: Flow<AppSettings> = context.diceBotDataStore.data
@@ -93,7 +94,7 @@ class SettingsDataStore(private val context: Context) {
             if (ex is IOException) emit(emptyPreferences()) else throw ex
         }
         .map { prefs ->
-            val currentBal = (prefs[Keys.BALANCE] ?: 100.0).coerceAtLeast(0.0)
+            val currentBal = (prefs[Keys.BALANCE] ?: 0.0).coerceAtLeast(0.0)
             AppSettings(
                 isDarkMode = prefs[Keys.DARK_MODE] ?: true,
                 showInrValue = prefs[Keys.SHOW_INR] ?: true,
@@ -185,12 +186,32 @@ class SettingsDataStore(private val context: Context) {
         context.diceBotDataStore.edit { it[Keys.SELECTED_COIN] = coin.symbol }
     }
 
+    suspend fun clearLegacyDemoBalanceIfNeeded() {
+        context.diceBotDataStore.edit { prefs ->
+            if (prefs[Keys.DEMO_BALANCE_CLEARED] != true) {
+                prefs[Keys.DEMO_BALANCE_CLEARED] = true
+                val existing = prefs[Keys.BALANCE]
+                val hasToken = !prefs[Keys.SITE_TOKEN].isNullOrBlank()
+                if (existing == null || (!hasToken && existing == 100.0)) {
+                    prefs[Keys.BALANCE] = 0.0
+                    prefs[Keys.REFERENCE_BALANCE] = 0.0
+                }
+            }
+        }
+    }
+
     suspend fun setBalance(balance: Double, updateReference: Boolean = false) {
         val safe = if (balance.isNaN() || balance.isInfinite()) 0.0 else balance.coerceAtLeast(0.0)
         context.diceBotDataStore.edit {
+            it[Keys.DEMO_BALANCE_CLEARED] = true
             it[Keys.BALANCE] = safe
             if (updateReference) it[Keys.REFERENCE_BALANCE] = safe
         }
+    }
+
+    suspend fun setVaultedBalance(amount: Double) {
+        val safe = if (amount.isNaN() || amount.isInfinite()) 0.0 else amount.coerceAtLeast(0.0)
+        context.diceBotDataStore.edit { it[Keys.VAULTED_BALANCE] = safe }
     }
 
     suspend fun setReferenceBalance(referenceBalance: Double) {

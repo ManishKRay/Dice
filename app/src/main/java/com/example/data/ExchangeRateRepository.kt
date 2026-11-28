@@ -43,23 +43,40 @@ class ExchangeRateRepository {
 
     fun defaultRates(): Map<SupportedCoin, CoinRate> {
         return SupportedCoin.entries.associateWith { coin ->
-            CoinRate(
-                usd = coin.defaultUsdRate,
-                inr = coin.defaultUsdRate * SupportedCoin.DEFAULT_USD_TO_INR,
-            )
+            if (coin == SupportedCoin.INR) {
+                CoinRate(
+                    usd = 1.0 / SupportedCoin.DEFAULT_USD_TO_INR,
+                    inr = 1.0,
+                )
+            } else {
+                CoinRate(
+                    usd = coin.defaultUsdRate,
+                    inr = coin.defaultUsdRate * SupportedCoin.DEFAULT_USD_TO_INR,
+                )
+            }
         }
     }
 
     suspend fun fetchLiveRates(): Result<Map<SupportedCoin, CoinRate>> = withContext(Dispatchers.IO) {
         try {
-            val ids = SupportedCoin.entries.joinToString(",") { it.coinGeckoId }
+            val ids = SupportedCoin.entries
+                .map { it.coinGeckoId }
+                .filter { it.isNotBlank() }
+                .joinToString(",")
             val response = api.getSimplePrices(ids = ids)
             val fallback = defaultRates()
+            val liveUsdToInr = response[SupportedCoin.USDT.coinGeckoId]?.get("inr")
+                ?.takeIf { it > 0.0 }
+                ?: SupportedCoin.DEFAULT_USD_TO_INR
             val mapped = SupportedCoin.entries.associateWith { coin ->
-                val entry = response[coin.coinGeckoId]
-                val usd = entry?.get("usd") ?: fallback[coin]!!.usd
-                val inr = entry?.get("inr") ?: (usd * SupportedCoin.DEFAULT_USD_TO_INR)
-                CoinRate(usd = usd, inr = inr)
+                if (coin == SupportedCoin.INR) {
+                    CoinRate(usd = 1.0 / liveUsdToInr, inr = 1.0)
+                } else {
+                    val entry = response[coin.coinGeckoId]
+                    val usd = entry?.get("usd") ?: fallback[coin]!!.usd
+                    val inr = entry?.get("inr") ?: (usd * liveUsdToInr)
+                    CoinRate(usd = usd, inr = inr)
+                }
             }
             Result.success(mapped)
         } catch (e: Exception) {

@@ -21,6 +21,7 @@ import com.example.data.RollOutcome
 import com.example.data.SavedScriptEntity
 import com.example.data.SettingsDataStore
 import com.example.data.SiteApiRepository
+import com.example.data.SiteConnectionStatus
 import com.example.data.SitePlatformAdapter
 import com.example.data.StrategyEntity
 import com.example.data.SupportedCoin
@@ -80,12 +81,15 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
 
     private var activeRunnerJob: Job? = null
     private var manualDelayJob: Job? = null
+    private var isPlacingManualBet = false
     private var rollSequenceCounter = 0L
     private var ruleCounters = AutomationRuleCounters()
     private var eventCounter = 0L
     private var lastServiceUpdateMs = 0L
+    private var initialSiteSyncAttempted = false
 
     init {
+        viewModelScope.launch { settingsStore.clearLegacyDemoBalanceIfNeeded() }
         seedInitialRoomPresets()
         refreshExchangeRates()
         observeSettingsAndSafety()
@@ -140,6 +144,10 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (block.isBlocked && (currentUi.auto.isRunning || currentUi.bot.isRunning || currentUi.script.isRunning)) {
                     stopAllRunners(block.title, emitStopAlert = true)
+                }
+                if (!initialSiteSyncAttempted && appSettings.siteAccessToken.isNotBlank()) {
+                    initialSiteSyncAttempted = true
+                    syncLiveSiteBalance(silent = true)
                 }
             }
         }
@@ -222,7 +230,16 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectCoin(coin: SupportedCoin) {
-        viewModelScope.launch { settingsStore.setSelectedCoin(coin) }
+        viewModelScope.launch {
+            settingsStore.setSelectedCoin(coin)
+            val conn = _uiState.value.siteConnection
+            if (conn.isConnected) {
+                val syncedBal = conn.balances[coin] ?: 0.0
+                val syncedVault = conn.vaultBalances[coin] ?: 0.0
+                settingsStore.setBalance(syncedBal, updateReference = true)
+                settingsStore.setVaultedBalance(syncedVault)
+            }
+        }
     }
 
     fun updateBalance(newBalance: Double) {
@@ -246,14 +263,38 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun vaultNow(amount: Double) {
-        if (amount <= 0.0 || amount > settings.value.balance) {
+        val cfg = settings.value
+        if (amount <= 0.0 || amount > cfg.balance) {
             postStatus("Enter a valid vault amount within balance")
             return
         }
         viewModelScope.launch {
-            settingsStore.transferToVault(amount)
-            postStatus("Vaulted ${Formatters.crypto8(amount)} ${settings.value.selectedCoin.symbol}")
+            val conn = _uiState.value.siteConnection
+            if (isLiveStakeAttached(cfg, conn)) {
+                val res = siteApiRepository.depositToSiteVault(
+                    platform = cfg.sitePlatform,
+                    rawDomain = cfg.siteDomain,
+                    accessToken = cfg.siteAccessToken,
+                    coin = cfg.selectedCoin,
+                    amount = amount,
+                )
+                res.onSuccess { msg ->
+                    postStatus(msg)
+                    syncLiveSiteBalance(silent = true)
+                }.onFailure { err ->
+                    postStatus("Site vault failed: ${err.message ?: "error"}")
+                }
+            } else {
+                settingsStore.transferToVault(amount)
+                postStatus("Vaulted ${Formatters.crypto8(amount)} ${cfg.selectedCoin.symbol}")
+            }
         }
+    }
+
+    private fun isLiveStakeAttached(cfg: AppSettings, conn: SiteConnectionStatus): Boolean {
+        return conn.isConnected &&
+            cfg.siteAccessToken.isNotBlank() &&
+            (cfg.sitePlatform == SitePlatformAdapter.STAKE || cfg.sitePlatform == SitePlatformAdapter.PRIMEDICE)
     }
 
     fun setManualBetDelaySec(seconds: Double) {
@@ -291,6 +332,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             settingsStore.updateSiteConfig(platform, domain, token, houseEdgePercent, betDelayMs)
             _uiState.update { it.copy(isConnectingSite = true) }
             val result = siteApiRepository.testSiteConnection(platform, domain, token)
+            applySyncedSiteBalances(result)
             _uiState.update {
                 it.copy(
                     isConnectingSite = false,
@@ -298,6 +340,64 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                     statusMessage = result.message,
                 )
             }
+        }
+    }
+
+    fun syncLiveSiteBalance(silent: Boolean = false) {
+        val cfg = settings.value
+        if (cfg.siteAccessToken.isBlank()) {
+            if (!silent) postStatus("Connect your Stake / mirror API token first to sync original balance")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isConnectingSite = true) }
+            val result = siteApiRepository.testSiteConnection(
+                platform = cfg.sitePlatform,
+                rawDomain = cfg.siteDomain,
+                accessToken = cfg.siteAccessToken,
+            )
+            applySyncedSiteBalances(result)
+            _uiState.update {
+                it.copy(
+                    isConnectingSite = false,
+                    siteConnection = result,
+                    statusMessage = if (silent && !result.isConnected) it.statusMessage else result.message,
+                )
+            }
+        }
+    }
+
+    private suspend fun applySyncedSiteBalances(result: SiteConnectionStatus) {
+        if (!result.isConnected) return
+        val currentCoin = settings.value.selectedCoin
+        val currentCoinBal = result.balances[currentCoin] ?: 0.0
+        val chosenCoin = if (currentCoinBal > 0.0 || result.balances.isEmpty()) {
+            currentCoin
+        } else {
+            // Auto-switch to the user's funded coin (e.g. INR, USDT, TRX, BTC) when active coin is 0
+            result.balances.entries
+                .filter { it.value > 0.0 }
+                .maxByOrNull { (coin, amount) ->
+                    val usdRate = _rates.value[coin]?.usd ?: coin.defaultUsdRate
+                    amount * usdRate
+                }?.key ?: currentCoin
+        }
+        val realBalance = result.balances[chosenCoin] ?: 0.0
+        val realVault = result.vaultBalances[chosenCoin] ?: 0.0
+        if (chosenCoin != currentCoin) {
+            settingsStore.setSelectedCoin(chosenCoin)
+        }
+        settingsStore.setBalance(realBalance, updateReference = true)
+        settingsStore.setVaultedBalance(realVault)
+
+        // Attach website's active Client Seed, Server Seed Hash, and Nonce directly to the app
+        _uiState.update { state ->
+            val updatedSeed = state.seedState.copy(
+                clientSeed = result.activeClientSeed?.takeIf { it.isNotBlank() } ?: state.seedState.clientSeed,
+                serverSeedHash = result.activeServerSeedHash?.takeIf { it.isNotBlank() } ?: state.seedState.serverSeedHash,
+                nonce = result.activeNonce ?: state.seedState.nonce,
+            )
+            state.copy(seedState = updatedSeed)
         }
     }
 
@@ -628,14 +728,79 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             postStatus("Client seed cannot be empty")
             return
         }
-        _uiState.update { state -> state.copy(seedState = state.seedState.copy(clientSeed = trimmed)) }
-        postStatus("Client seed updated")
+        val cfg = settings.value
+        val conn = _uiState.value.siteConnection
+        if (isLiveStakeAttached(cfg, conn)) {
+            viewModelScope.launch {
+                val res = siteApiRepository.changeStakeClientSeed(
+                    platform = cfg.sitePlatform,
+                    rawDomain = cfg.siteDomain,
+                    accessToken = cfg.siteAccessToken,
+                    newClientSeed = trimmed,
+                )
+                if (res.success) {
+                    val syncedSeed = res.clientSeed ?: trimmed
+                    _uiState.update { state ->
+                        state.copy(
+                            seedState = state.seedState.copy(clientSeed = syncedSeed),
+                            siteConnection = state.siteConnection.copy(activeClientSeed = syncedSeed),
+                        )
+                    }
+                    postStatus(res.message)
+                } else {
+                    postStatus(res.message)
+                }
+            }
+        } else {
+            _uiState.update { state -> state.copy(seedState = state.seedState.copy(clientSeed = trimmed)) }
+            postStatus("Client seed updated")
+        }
     }
 
     fun rotateSeedPair(customClientSeed: String? = null, silent: Boolean = false) {
         val current = _uiState.value.seedState
-        val newServer = ProvablyFairEngine.generateServerSeed()
         val newClient = customClientSeed?.trim()?.takeIf { it.isNotEmpty() } ?: ProvablyFairEngine.generateClientSeed()
+        val cfg = settings.value
+        val conn = _uiState.value.siteConnection
+
+        if (isLiveStakeAttached(cfg, conn)) {
+            viewModelScope.launch {
+                val res = siteApiRepository.rotateStakeServerSeed(
+                    platform = cfg.sitePlatform,
+                    rawDomain = cfg.siteDomain,
+                    accessToken = cfg.siteAccessToken,
+                    nextClientSeed = newClient,
+                )
+                if (res.success) {
+                    val nextHash = res.serverSeedHash ?: current.serverSeedHash
+                    val nextNonce = res.nonce ?: 0L
+                    val nextClientSeed = res.clientSeed ?: newClient
+                    _uiState.update { state ->
+                        state.copy(
+                            seedState = state.seedState.copy(
+                                serverSeedHash = nextHash,
+                                clientSeed = nextClientSeed,
+                                nonce = nextNonce,
+                                previousServerSeedHash = current.serverSeedHash,
+                                previousClientSeed = current.clientSeed,
+                                previousNonce = current.nonce,
+                            ),
+                            siteConnection = state.siteConnection.copy(
+                                activeClientSeed = nextClientSeed,
+                                activeServerSeedHash = nextHash,
+                                activeNonce = nextNonce,
+                            ),
+                        )
+                    }
+                    if (!silent) postStatus(res.message)
+                } else {
+                    if (!silent) postStatus(res.message)
+                }
+            }
+            return
+        }
+
+        val newServer = ProvablyFairEngine.generateServerSeed()
         _uiState.update { state ->
             state.copy(
                 seedState = SeedState(
@@ -717,7 +882,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun placeManualBet(bypassHighBetConfirm: Boolean = false) {
-        if (_uiState.value.manualCooldownRemainingMs > 0L) {
+        if (_uiState.value.manualCooldownRemainingMs > 0L || isPlacingManualBet) {
             return
         }
         val currentSettings = settings.value
@@ -744,9 +909,16 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         _uiState.update { it.copy(pendingHighBetConfirm = null) }
-        val executed = executeSingleBet(BetMode.MANUAL, bet, manual.winChance, manual.isRollOver)
-        if (executed != null && currentSettings.manualBetDelaySec > 0.0) {
-            startManualDelayCountdown((currentSettings.manualBetDelaySec * 1000.0).toLong().coerceAtLeast(100L))
+        isPlacingManualBet = true
+        viewModelScope.launch {
+            try {
+                val executed = executeSingleBet(BetMode.MANUAL, bet, manual.winChance, manual.isRollOver)
+                if (executed != null && currentSettings.manualBetDelaySec > 0.0) {
+                    startManualDelayCountdown((currentSettings.manualBetDelaySec * 1000.0).toLong().coerceAtLeast(100L))
+                }
+            } finally {
+                isPlacingManualBet = false
+            }
         }
     }
 
@@ -1433,7 +1605,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         return null
     }
 
-    private fun executeSingleBet(
+    private suspend fun executeSingleBet(
         mode: BetMode,
         betAmount: Double,
         winChance: Double,
@@ -1449,27 +1621,61 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         if (betAmount <= 0.0 || betAmount > currentBalance) return null
 
         val safeChance = winChance.coerceIn(ProvablyFairEngine.MIN_WIN_CHANCE, ProvablyFairEngine.MAX_WIN_CHANCE)
-        val multiplier = ProvablyFairEngine.multiplierFromChance(safeChance, currentSettings.houseEdgePercent)
+        val fallbackMultiplier = ProvablyFairEngine.multiplierFromChance(safeChance, currentSettings.houseEdgePercent)
         val target = ProvablyFairEngine.targetFromChance(safeChance, isRollOver)
 
         val seedState = _uiState.value.seedState
-        val nextNonce = seedState.nonce + 1L
-        val verification = ProvablyFairEngine.computeRoll(seedState.serverSeed, seedState.clientSeed, nextNonce)
-        val rolled = verification.roll
-        val isWin = ProvablyFairEngine.isWinningRoll(rolled, target, isRollOver)
-        val profit = if (isWin) ProvablyFairEngine.profitOnWin(betAmount, multiplier) else -betAmount
-        val newBalance = (currentBalance + profit).coerceAtLeast(0.0)
+        val conn = _uiState.value.siteConnection
+        val liveAttached = isLiveStakeAttached(currentSettings, conn)
 
-        viewModelScope.launch {
-            settingsStore.setBalance(newBalance)
-            settingsStore.recordNetDelta(profit)
+        val rolled: Double
+        val isWin: Boolean
+        val profit: Double
+        val effectiveMultiplier: Double
+        val nextNonce: Long
+        val newBalance: Double
+        var updatedSiteBalances: Map<SupportedCoin, Double>? = null
+
+        if (liveAttached) {
+            val liveRes = siteApiRepository.placeStakeDiceBet(
+                platform = currentSettings.sitePlatform,
+                rawDomain = currentSettings.siteDomain,
+                accessToken = currentSettings.siteAccessToken,
+                amount = betAmount,
+                coin = currentSettings.selectedCoin,
+                target = target,
+                isRollOver = isRollOver,
+            )
+            if (!liveRes.success) {
+                postStatus(liveRes.errorMessage ?: "Site bet failed")
+                return null
+            }
+            rolled = liveRes.rolledNumber
+            isWin = liveRes.isWin
+            profit = liveRes.profit
+            effectiveMultiplier = if (liveRes.payoutMultiplier > 0.0) liveRes.payoutMultiplier else fallbackMultiplier
+            nextNonce = liveRes.nonce ?: (seedState.nonce + 1L)
+            updatedSiteBalances = liveRes.updatedBalances.takeIf { it.isNotEmpty() }
+            newBalance = liveRes.updatedBalances[currentSettings.selectedCoin]
+                ?: (currentBalance + profit).coerceAtLeast(0.0)
+        } else {
+            nextNonce = seedState.nonce + 1L
+            val verification = ProvablyFairEngine.computeRoll(seedState.serverSeed, seedState.clientSeed, nextNonce)
+            rolled = verification.roll
+            isWin = ProvablyFairEngine.isWinningRoll(rolled, target, isRollOver)
+            effectiveMultiplier = fallbackMultiplier
+            profit = if (isWin) ProvablyFairEngine.profitOnWin(betAmount, effectiveMultiplier) else -betAmount
+            newBalance = (currentBalance + profit).coerceAtLeast(0.0)
         }
+
+        settingsStore.setBalance(newBalance)
+        settingsStore.recordNetDelta(profit)
 
         val record = BetRecordEntity(
             mode = mode.name,
             coinSymbol = currentSettings.selectedCoin.symbol,
             betAmount = betAmount,
-            multiplier = multiplier,
+            multiplier = effectiveMultiplier,
             winChance = safeChance,
             target = target,
             isRollOver = isRollOver,
@@ -1526,8 +1732,22 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             newMap[mode] = updatedStats
             eventCounter++
 
+            val updatedConn = if (liveAttached) {
+                val mergedBalances = state.siteConnection.balances.toMutableMap().apply {
+                    updatedSiteBalances?.let { putAll(it) }
+                    put(currentSettings.selectedCoin, newBalance)
+                }
+                state.siteConnection.copy(
+                    balances = mergedBalances,
+                    activeNonce = nextNonce,
+                )
+            } else {
+                state.siteConnection
+            }
+
             state.copy(
                 seedState = state.seedState.copy(nonce = nextNonce),
+                siteConnection = updatedConn,
                 modeStats = newMap,
                 lastWinEventId = if (isWin) eventCounter else state.lastWinEventId,
             )
@@ -1569,7 +1789,19 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         if (currentSettings.autoVaultEnabled && currentSettings.autoVaultTriggerProfit > 0.0 && computedNewModeProfit >= currentSettings.autoVaultTriggerProfit) {
             val excess = computedNewModeProfit * (currentSettings.autoVaultPercent / 100.0)
             if (excess > 0.0 && excess <= newBalance) {
-                viewModelScope.launch { settingsStore.transferToVault(excess) }
+                if (liveAttached) {
+                    viewModelScope.launch {
+                        siteApiRepository.depositToSiteVault(
+                            platform = currentSettings.sitePlatform,
+                            rawDomain = currentSettings.siteDomain,
+                            accessToken = currentSettings.siteAccessToken,
+                            coin = currentSettings.selectedCoin,
+                            amount = excess,
+                        ).onSuccess { syncLiveSiteBalance(silent = true) }
+                    }
+                } else {
+                    viewModelScope.launch { settingsStore.transferToVault(excess) }
+                }
             }
         }
 

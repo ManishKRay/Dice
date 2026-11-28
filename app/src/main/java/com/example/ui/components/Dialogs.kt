@@ -52,6 +52,7 @@ import com.example.viewmodel.SeedState
 @Composable
 fun ClientSeedDialog(
     seedState: SeedState,
+    siteConnection: com.example.data.SiteConnectionStatus,
     onDismiss: () -> Unit,
     onUpdateClientSeed: (String) -> Unit,
     onRotateSeedPair: (String) -> Unit,
@@ -62,10 +63,19 @@ fun ClientSeedDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                text = "Client Seed & Fair Pair",
-                style = MaterialTheme.typography.titleLarge,
-            )
+            Column {
+                Text(
+                    text = "Client Seed & Fair Pair",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (siteConnection.isConnected) {
+                    Text(
+                        text = "Synced live with ${siteConnection.domain.removePrefix("https://")} (${siteConnection.username ?: "API"})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = extra.profitSteady,
+                    )
+                }
+            }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -155,15 +165,25 @@ fun ClientSeedDialog(
 fun BalanceAndCoinDialog(
     settings: AppSettings,
     rates: Map<SupportedCoin, CoinRate>,
+    siteConnection: com.example.data.SiteConnectionStatus,
     isRefreshingRates: Boolean,
+    isSyncingBalance: Boolean,
     onRefreshRates: () -> Unit,
+    onSyncLiveBalance: () -> Unit,
+    onOpenSiteLogin: () -> Unit,
     onSelectCoin: (SupportedCoin) -> Unit,
     onUpdateBalance: (Double) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val extra = LocalDiceBotColors.current
-    var balanceText by remember(settings.balance) { mutableStateOf(Formatters.crypto8(settings.balance)) }
-    val activeRate = rates[settings.selectedCoin] ?: CoinRate(settings.selectedCoin.defaultUsdRate, settings.selectedCoin.defaultUsdRate * SupportedCoin.DEFAULT_USD_TO_INR)
+    var balanceText by remember(settings.balance, settings.selectedCoin) {
+        mutableStateOf(Formatters.crypto8(settings.balance))
+    }
+    val activeRate = rates[settings.selectedCoin] ?: if (settings.selectedCoin == SupportedCoin.INR) {
+        CoinRate(1.0 / SupportedCoin.DEFAULT_USD_TO_INR, 1.0)
+    } else {
+        CoinRate(settings.selectedCoin.defaultUsdRate, settings.selectedCoin.defaultUsdRate * SupportedCoin.DEFAULT_USD_TO_INR)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -185,8 +205,75 @@ fun BalanceAndCoinDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Live Account Balance Sync Strip
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = extra.inputSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (siteConnection.isConnected) extra.profitSteady else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (siteConnection.isConnected) {
+                                    "Original Balance • ${siteConnection.username ?: "Connected"}"
+                                } else {
+                                    "Site Wallet Not Synced"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (siteConnection.isConnected) extra.profitSteady else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (siteConnection.isConnected) {
+                                    "Tap Sync to refresh live balances from ${siteConnection.domain.removePrefix("https://")}"
+                                } else {
+                                    "Connect Stake / mirror API to load original balance"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extra.mutedText,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        if (settings.siteAccessToken.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = onSyncLiveBalance,
+                                enabled = !isSyncingBalance,
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("sync_live_balance_button"),
+                            ) {
+                                if (isSyncingBalance) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("Sync", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenSiteLogin()
+                                },
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("dialog_connect_site_button"),
+                            ) {
+                                Text("Login", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+
                 Text(
-                    text = "Select Coin",
+                    text = "Select Currency (INR & Crypto)",
                     style = MaterialTheme.typography.labelMedium,
                     color = extra.mutedText,
                 )
@@ -196,19 +283,37 @@ fun BalanceAndCoinDialog(
                 ) {
                     SupportedCoin.entries.forEach { coin ->
                         val selected = coin == settings.selectedCoin
+                        val syncedAmt = siteConnection.balances[coin]
+                        val hasFunds = (syncedAmt ?: 0.0) > 0.0
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            border = if (!selected && hasFunds) BorderStroke(1.dp, extra.profitSteady) else null,
                             modifier = Modifier
                                 .clickable { onSelectCoin(coin) }
                                 .testTag("coin_chip_${coin.symbol}"),
                         ) {
-                            Text(
-                                text = coin.symbol,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (selected) androidx.compose.ui.graphics.Color.White else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = coin.symbol,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (selected) androidx.compose.ui.graphics.Color.White else MaterialTheme.colorScheme.onSurface,
+                                )
+                                if (syncedAmt != null && hasFunds) {
+                                    Text(
+                                        text = if (coin == SupportedCoin.INR) {
+                                            "₹${Formatters.roll2(syncedAmt)}"
+                                        } else {
+                                            Formatters.roll2(syncedAmt)
+                                        },
+                                        style = MonoNumericStyle.copy(fontSize = 9.5.sp),
+                                        color = if (selected) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f) else extra.profitSteady,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

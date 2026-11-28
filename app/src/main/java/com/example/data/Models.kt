@@ -10,11 +10,12 @@ enum class SupportedCoin(
     val coinGeckoId: String,
     val defaultUsdRate: Double,
 ) {
+    INR("INR", "Indian Rupee", "", 1.0 / 84.50),
+    USDT("USDT", "Tether", "tether", 1.00),
     BTC("BTC", "Bitcoin", "bitcoin", 92000.0),
     ETH("ETH", "Ethereum", "ethereum", 3200.0),
     LTC("LTC", "Litecoin", "litecoin", 98.0),
     DOGE("DOGE", "Dogecoin", "dogecoin", 0.22),
-    USDT("USDT", "Tether", "tether", 1.00),
     TRX("TRX", "TRON", "tron", 0.24),
     XRP("XRP", "Ripple", "ripple", 2.15),
     SOL("SOL", "Solana", "solana", 210.0),
@@ -26,6 +27,10 @@ enum class SupportedCoin(
 
         fun fromSymbol(symbol: String): SupportedCoin {
             return entries.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) } ?: USDT
+        }
+
+        fun fromSymbolOrNull(symbol: String): SupportedCoin? {
+            return entries.firstOrNull { it.symbol.equals(symbol.trim(), ignoreCase = true) }
         }
     }
 }
@@ -185,8 +190,8 @@ data class AppSettings(
     val hideScriptTab: Boolean = false,
     val hideSliderAndChance: Boolean = false,
     val selectedCoin: SupportedCoin = SupportedCoin.USDT,
-    val balance: Double = 100.0,
-    val referenceBalance: Double = 100.0,
+    val balance: Double = 0.0,
+    val referenceBalance: Double = 0.0,
     val vaultedBalance: Double = 0.0,
     val maxBetLimit: Double = 0.0,
     val globalStopLoss: Double = 0.0,

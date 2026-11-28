@@ -3,10 +3,12 @@ package com.example
 import com.example.data.AppSettings
 import com.example.data.BettingSystemType
 import com.example.data.BotSpeedConfig
+import com.example.data.ExchangeRateRepository
 import com.example.data.Formatters
 import com.example.data.ResetSeedRules
 import com.example.data.SiteApiRepository
 import com.example.data.StrategyEntity
+import com.example.data.SupportedCoin
 import com.example.data.ZigZagRules
 import com.example.engine.AutomationRuleCounters
 import com.example.engine.AutomationRuleEvaluator
@@ -255,10 +257,45 @@ class ExampleUnitTest {
             hostName = "stake.ac",
             httpCode = 200,
             cfMitigatedHeader = null,
-            body = """{"data":{"user":{"id":"u123","name":"ManishTest"}}}""",
+            body = """{"data":{"user":{"id":"u123","name":"ManishTest","activeClientSeed":{"seed":"my_stake_seed_99"},"activeServerSeed":{"seedHash":"abc123def456","nonce":42},"balances":[{"available":{"amount":2540.75,"currency":"inr"},"vault":{"amount":500.0,"currency":"inr"}},{"available":{"amount":1.5e-5,"currency":"btc"},"vault":{"amount":0,"currency":"btc"}},{"available":{"currency":"usdt","amount":12.345},"vault":{"currency":"usdt","amount":1.5}}]}}}""",
         )
         assertTrue(valid.isConnected)
         assertEquals("ManishTest", valid.username)
+        assertEquals("my_stake_seed_99", valid.activeClientSeed)
+        assertEquals("abc123def456", valid.activeServerSeedHash)
+        assertEquals(42L, valid.activeNonce)
+        assertEquals(2540.75, valid.balances[SupportedCoin.INR] ?: 0.0, 0.0001)
+        assertEquals(500.0, valid.vaultBalances[SupportedCoin.INR] ?: 0.0, 0.0001)
+        assertEquals(0.000015, valid.balances[SupportedCoin.BTC] ?: 0.0, 0.0000001)
+        assertEquals(12.345, valid.balances[SupportedCoin.USDT] ?: 0.0, 0.0001)
+        assertEquals(1.5, valid.vaultBalances[SupportedCoin.USDT] ?: 0.0, 0.0001)
+        assertEquals(0.0, AppSettings().balance, 0.0001)
+        val inrRate = ExchangeRateRepository().defaultRates()[SupportedCoin.INR]!!
+        assertEquals(1.0, inrRate.inr, 0.0001)
+        assertTrue(inrRate.usd > 0.0)
+
+        // Verify live Stake diceRoll response parsing (result, payout, nonce, updated INR balance)
+        val betWin = repo.parseDiceBetResponse(
+            betAmount = 10.0,
+            httpCode = 200,
+            cfMitigatedHeader = null,
+            body = """{"data":{"diceRoll":{"id":"bet_777","amount":10.0,"payout":20.0,"payoutMultiplier":2.0,"currency":"inr","nonce":43,"user":{"balances":[{"available":{"amount":2550.75,"currency":"inr"}}]},"state":{"result":78.42,"target":50.5,"condition":"above"}}}}""",
+        )
+        assertTrue(betWin.success)
+        assertTrue(betWin.isWin)
+        assertEquals(78.42, betWin.rolledNumber, 0.001)
+        assertEquals(10.0, betWin.profit, 0.001)
+        assertEquals(43L, betWin.nonce)
+        assertEquals(2550.75, betWin.updatedBalances[SupportedCoin.INR] ?: 0.0, 0.001)
+
+        val betErr = repo.parseDiceBetResponse(
+            betAmount = 10.0,
+            httpCode = 200,
+            cfMitigatedHeader = null,
+            body = """{"errors":[{"message":"Insufficient balance"}]}""",
+        )
+        assertFalse(betErr.success)
+        assertEquals("Insufficient balance", betErr.errorMessage)
 
         val invalidToken = repo.parseSiteResponse(
             normalizedDomain = "https://stake.ac",
