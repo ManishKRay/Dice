@@ -217,6 +217,8 @@ class SiteApiRepository {
 
     /**
      * Rotates the Server Seed pair directly on the connected Stake / mirror website.
+     * Stake's GraphQL `rotateServerSeed` mutation takes NO arguments; if a custom client seed
+     * is provided, we follow up with `changeClientSeed` and re-sync the active seed pair.
      */
     suspend fun rotateStakeServerSeed(
         platform: SitePlatformAdapter,
@@ -228,38 +230,70 @@ class SiteApiRepository {
             ?: return@withContext SiteSeedMutationResult(success = false, message = "Invalid site URL")
         val cleanToken = accessToken.trim()
         val safeSeed = nextClientSeed.trim()
-        if (cleanToken.isEmpty() || safeSeed.isEmpty()) {
-            return@withContext SiteSeedMutationResult(success = false, message = "Token and client seed are required")
+        if (cleanToken.isEmpty()) {
+            return@withContext SiteSeedMutationResult(success = false, message = "API access token is required")
         }
 
         val endpoint = resolveEndpoint(platform, normalized)
-        val escapedSeed = escapeJsonString(safeSeed)
-        val payload = """{"operationName":"RotateServerSeed","variables":{"seed":"$escapedSeed"},"query":"mutation RotateServerSeed(${'$'}seed: String!) { rotateServerSeed(seed: ${'$'}seed) { seedHash nonce } }"}"""
+
+        // Primary: Stake's official parameterless rotateServerSeed mutation
+        val primaryPayload = """{"operationName":"RotateServerSeed","variables":{},"query":"mutation RotateServerSeed { rotateServerSeed { id seedHash nonce nextSeedHash } }"}"""
+        val fallbackPayload = """{"operationName":"RotateServerSeed","variables":{},"query":"mutation RotateServerSeed { rotateServerSeed { seedHash nonce } }"}"""
 
         try {
-            val request = buildStakeRequest(endpoint, normalized, cleanToken, payload)
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (response.isSuccessful && body.contains("\"rotateServerSeed\"", ignoreCase = true) &&
-                    !body.contains("\"rotateServerSeed\":null")
-                ) {
-                    val hash = Regex(""""seedHash"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.getOrNull(1)
-                    val nonce = Regex(""""nonce"\s*:\s*(\d+)""").find(body)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-                    SiteSeedMutationResult(
-                        success = true,
-                        clientSeed = safeSeed,
-                        serverSeedHash = hash,
-                        nonce = nonce,
-                        message = "Website seed pair rotated & synced",
-                    )
-                } else {
-                    val err = extractGraphQlError(body) ?: "HTTP ${response.code}"
-                    SiteSeedMutationResult(
-                        success = false,
-                        message = "Site rejected seed rotation ($err)",
-                    )
+            var rotated = false
+            var returnedHash: String? = null
+            var returnedNonce: Long = 0L
+            var lastError: String? = null
+
+            for (payload in listOf(primaryPayload, fallbackPayload)) {
+                val request = buildStakeRequest(endpoint, normalized, cleanToken, payload)
+                client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (response.isSuccessful &&
+                        body.contains("\"rotateServerSeed\"", ignoreCase = true) &&
+                        !Regex(""""rotateServerSeed"\s*:\s*null""").containsMatchIn(body)
+                    ) {
+                        rotated = true
+                        returnedHash = Regex(""""nextSeedHash"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.getOrNull(1)
+                            ?: Regex(""""seedHash"\s*:\s*"([^"]+)"""").find(body)?.groupValues?.getOrNull(1)
+                        returnedNonce = Regex(""""nonce"\s*:\s*(\d+)""").find(body)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                    } else {
+                        lastError = extractGraphQlError(body) ?: "HTTP ${response.code}"
+                    }
+                }
+                if (rotated) break
+            }
+
+            if (!rotated) {
+                return@withContext SiteSeedMutationResult(
+                    success = false,
+                    message = "Site rejected seed rotation (${lastError ?: "ensure at least 1 bet was placed on current seed"})",
+                )
+            }
+
+            // Apply custom client seed if provided
+            var syncedClientSeed: String? = null
+            if (safeSeed.isNotEmpty()) {
+                val clientRes = changeStakeClientSeed(platform, rawDomain, cleanToken, safeSeed)
+                if (clientRes.success) {
+                    syncedClientSeed = clientRes.clientSeed ?: safeSeed
                 }
             }
+
+            // Re-fetch authoritative active client seed, server seed hash & nonce from Stake
+            val refreshed = testSiteConnection(platform, normalized, cleanToken)
+            val finalHash = refreshed.activeServerSeedHash ?: returnedHash
+            val finalClient = refreshed.activeClientSeed ?: syncedClientSeed ?: safeSeed.ifEmpty { null }
+            val finalNonce = refreshed.activeNonce ?: returnedNonce
+
+            SiteSeedMutationResult(
+                success = true,
+                clientSeed = finalClient,
+                serverSeedHash = finalHash,
+                nonce = finalNonce,
+                message = "Website seed pair rotated & synced",
+            )
         } catch (e: Exception) {
             SiteSeedMutationResult(
                 success = false,

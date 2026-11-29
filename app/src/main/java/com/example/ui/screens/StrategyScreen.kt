@@ -20,9 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoMode
@@ -31,27 +29,20 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,16 +53,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import com.example.data.AdvancedRecoveryConfig
 import com.example.data.BettingSystemType
 import com.example.data.Formatters
 import com.example.data.StrategyEntity
 import com.example.engine.ProvablyFairEngine
-import com.example.engine.StressTestResult
+import com.example.engine.StrategyConditionEngine
 import com.example.ui.components.CompactNumericInput
+import com.example.ui.components.StrategyConditionBuilderDialog
 import com.example.ui.theme.LocalDiceBotColors
 import com.example.ui.theme.MonoNumericStyle
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -79,13 +71,10 @@ fun StrategyScreen(
     strategies: List<StrategyEntity>,
     activeBettingSystem: BettingSystemType,
     advancedRecovery: AdvancedRecoveryConfig,
-    isRunningStressTest: Boolean,
-    stressTestResult: StressTestResult?,
     houseEdgePercent: Double,
     coinSymbol: String,
     onSelectBettingSystem: (BettingSystemType) -> Unit,
     onUpdateAdvancedRecovery: ((AdvancedRecoveryConfig) -> AdvancedRecoveryConfig) -> Unit,
-    onRunStressTest10000: () -> Unit,
     onApplyToAuto: (StrategyEntity) -> Unit,
     onApplyToBot: (StrategyEntity) -> Unit,
     onSaveStrategy: (StrategyEntity) -> Unit,
@@ -110,18 +99,19 @@ fun StrategyScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Strategies & Systems",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Betting systems, 10k stress test & recovery guards",
+                        text = "Advanced condition builder, betting systems & guards",
                         style = MaterialTheme.typography.bodySmall,
                         color = extra.mutedText,
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
                         editingStrategy = null
@@ -134,12 +124,12 @@ fun StrategyScreen(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("New")
+                    Text("New", fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        // Screenshot 3: Betting Systems Switcher (Martingale, Fibonacci, d'Alembert, Labouchere, Paroli, Oscar's Grind, Programmer)
+        // Betting Systems Switcher (Martingale, Fibonacci, d'Alembert, Labouchere, Paroli, Oscar's Grind, Programmer)
         item(key = "betting_systems_card") {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -197,114 +187,7 @@ fun StrategyScreen(
             }
         }
 
-        // Screenshot 3: Pre-Play 10,000-Roll Stress Test Card
-        item(key = "stress_test_card") {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Science,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Column {
-                                Text(
-                                    text = "Pre-Play 10,000-Roll Stress Test",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "Checks bust risk, drawdown & worst streak on Bot config",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = extra.mutedText,
-                                )
-                            }
-                        }
-                    }
-
-                    Button(
-                        onClick = onRunStressTest10000,
-                        enabled = !isRunningStressTest,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(42.dp)
-                            .testTag("run_stress_test_button"),
-                    ) {
-                        if (isRunningStressTest) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Running 10,000 Rolls...")
-                        } else {
-                            Text("Run 10,000-Roll Stress Test")
-                        }
-                    }
-
-                    stressTestResult?.let { res ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = extra.inputSurface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = if (res.busted) "BUSTED at roll #${res.bustedAtRoll}" else "SURVIVED ${res.totalRolls} ROLLS",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = if (res.busted) extra.warningAccent else extra.profitSteady,
-                                    )
-                                    Text(
-                                        text = "W:${res.wins} / L:${res.losses}",
-                                        style = MonoNumericStyle.copy(fontSize = 11.sp),
-                                        color = extra.mutedText,
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    StrategyStatChip("Net Profit", Formatters.cryptoSigned8(res.netProfit), valueColor = extra.profitSteady)
-                                    StrategyStatChip("Max DD", Formatters.crypto8(res.maxDrawdown))
-                                    StrategyStatChip("Worst L", "${res.worstLossStreak}L")
-                                    StrategyStatChip("Best W", "${res.bestWinStreak}W")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Screenshot 3: Advanced Automation & Recovery Guards
+        // Advanced Automation & Recovery Guards
         item(key = "advanced_recovery_card") {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -322,7 +205,10 @@ fun StrategyScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Shield,
                                 contentDescription = null,
@@ -428,7 +314,7 @@ fun StrategyScreen(
                                             if (advancedRecovery.insuranceResetToBase) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                                         ),
                                     ) {
-                                        Text("Reset to Base", style = MaterialTheme.typography.labelSmall)
+                                        Text("Reset to Base", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                                     }
                                     OutlinedButton(
                                         onClick = { onUpdateAdvancedRecovery { it.copy(insuranceResetToBase = false) } },
@@ -438,7 +324,7 @@ fun StrategyScreen(
                                             if (!advancedRecovery.insuranceResetToBase) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                                         ),
                                     ) {
-                                        Text("Hold Flat", style = MaterialTheme.typography.labelSmall)
+                                        Text("Hold Flat", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                                     }
                                 }
                             }
@@ -481,8 +367,8 @@ fun StrategyScreen(
                             modifier = Modifier.size(32.dp),
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text("No strategies yet", style = MaterialTheme.typography.titleMedium)
-                        Text("Tap New to build your first betting strategy.", style = MaterialTheme.typography.bodySmall, color = extra.mutedText)
+                        Text("No strategies yet", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                        Text("Tap New to build an Advanced Bet condition strategy.", style = MaterialTheme.typography.bodySmall, color = extra.mutedText)
                     }
                 }
             }
@@ -490,6 +376,10 @@ fun StrategyScreen(
 
         items(strategies, key = { it.id }) { strategy ->
             val mult = ProvablyFairEngine.multiplierFromChance(strategy.winChance, houseEdgePercent)
+            val parsedConditions = remember(strategy.conditionsJson) {
+                StrategyConditionEngine.deserialize(strategy.conditionsJson)
+            }
+
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -513,10 +403,23 @@ fun StrategyScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = strategy.name,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                if (strategy.isCustom) {
+                                if (parsedConditions.isNotEmpty()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = extra.profitSteady.copy(alpha = 0.16f),
+                                    ) {
+                                        Text(
+                                            text = "${parsedConditions.size} COND",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = extra.profitSteady,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                } else if (strategy.isCustom) {
                                     Spacer(Modifier.width(6.dp))
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
@@ -587,8 +490,14 @@ fun StrategyScreen(
                         StrategyStatChip("Mult", "${Formatters.roll2(mult)}×")
                         StrategyStatChip("Base", "${strategy.baseBetPercent}%")
                         StrategyStatChip(
-                            "On Loss",
-                            if (strategy.onLossReset) "Reset" else "+${strategy.onLossIncreasePercent.toInt()}%",
+                            if (parsedConditions.isNotEmpty()) "Rules" else "On Loss",
+                            if (parsedConditions.isNotEmpty()) {
+                                "${parsedConditions.size} Top-Down"
+                            } else if (strategy.onLossReset) {
+                                "Reset"
+                            } else {
+                                "+${strategy.onLossIncreasePercent.toInt()}%"
+                            },
                         )
                     }
 
@@ -601,6 +510,9 @@ fun StrategyScreen(
                             ?.label ?: "Martingale"
                         StrategyMetaBadge(sysLabel)
                         StrategyMetaBadge(if (strategy.isRollOver) "Roll Over" else "Roll Under")
+                        if (parsedConditions.isNotEmpty()) {
+                            StrategyMetaBadge("Advanced Top-Down")
+                        }
                         if (!strategy.onWinReset && strategy.onWinIncreasePercent > 0.0) {
                             StrategyMetaBadge("Win +${strategy.onWinIncreasePercent.toInt()}%")
                         }
@@ -635,7 +547,7 @@ fun StrategyScreen(
                         ) {
                             Icon(Icons.Default.AutoMode, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Use in Auto", style = MaterialTheme.typography.labelMedium)
+                            Text("Use in Auto", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                         }
 
                         Button(
@@ -647,7 +559,7 @@ fun StrategyScreen(
                         ) {
                             Icon(Icons.Default.SmartToy, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Use in Bot", style = MaterialTheme.typography.labelMedium)
+                            Text("Use in Bot", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                         }
                     }
                 }
@@ -656,7 +568,7 @@ fun StrategyScreen(
     }
 
     if (showCreateDialog) {
-        CreateStrategyDialog(
+        StrategyConditionBuilderDialog(
             initial = editingStrategy,
             houseEdgePercent = houseEdgePercent,
             coinSymbol = coinSymbol,
@@ -692,7 +604,7 @@ private fun RecoverySwitchAndParamRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
+                Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = extra.mutedText)
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange)
@@ -732,7 +644,7 @@ private fun StrategyStatChip(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
-            Text(value, style = MonoNumericStyle.copy(fontSize = 11.sp), color = valueColor)
+            Text(value, style = MonoNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold), color = valueColor)
         }
     }
 }
@@ -746,371 +658,9 @@ private fun StrategyMetaBadge(text: String) {
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
             color = extra.mutedText,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CreateStrategyDialog(
-    initial: StrategyEntity?,
-    houseEdgePercent: Double,
-    coinSymbol: String,
-    onDismiss: () -> Unit,
-    onSave: (StrategyEntity) -> Unit,
-) {
-    val extra = LocalDiceBotColors.current
-    val isEditingExisting = initial != null && initial.id != 0L
-
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var description by remember { mutableStateOf(initial?.description ?: "") }
-    var selectedSystem by remember {
-        mutableStateOf(
-            BettingSystemType.entries.firstOrNull { it.name == initial?.bettingSystem }
-                ?: BettingSystemType.MARTINGALE,
-        )
-    }
-    var chanceText by remember { mutableStateOf((initial?.winChance ?: 49.5).toString()) }
-    var isRollOver by remember { mutableStateOf(initial?.isRollOver ?: true) }
-    var basePercentText by remember { mutableStateOf((initial?.baseBetPercent ?: 0.5).toString()) }
-    var maxBetCapText by remember { mutableStateOf((initial?.maxBetCap ?: 0.0).toString()) }
-
-    var onWinReset by remember { mutableStateOf(initial?.onWinReset ?: true) }
-    var onWinIncreaseText by remember { mutableStateOf((initial?.onWinIncreasePercent ?: 0.0).toString()) }
-    var onLossReset by remember { mutableStateOf(initial?.onLossReset ?: false) }
-    var onLossIncreaseText by remember { mutableStateOf((initial?.onLossIncreasePercent ?: 100.0).toString()) }
-
-    var switchStreakText by remember { mutableStateOf((initial?.switchOnLossStreak ?: 0).toString()) }
-    var resetSeedEveryText by remember { mutableStateOf((initial?.resetSeedEveryBets ?: 0).toString()) }
-    var stopProfitText by remember { mutableStateOf((initial?.stopOnProfit ?: 10.0).toString()) }
-    var stopLossText by remember { mutableStateOf((initial?.stopOnLoss ?: 25.0).toString()) }
-    var maxLossesStopText by remember { mutableStateOf((initial?.maxConsecutiveLossesStop ?: 0).toString()) }
-    var targetBetsText by remember { mutableStateOf((initial?.targetBetsCount ?: 0).toString()) }
-    var betsPerSec by remember { mutableFloatStateOf((initial?.betsPerSecond ?: 8f).coerceIn(1f, 20f)) }
-
-    val parsedChance = (chanceText.toDoubleOrNull() ?: 49.5).coerceIn(0.01, 98.0)
-    val liveMult = ProvablyFairEngine.multiplierFromChance(parsedChance, houseEdgePercent)
-    val liveTarget = ProvablyFairEngine.targetFromChance(parsedChance, isRollOver)
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = if (isEditingExisting) "Edit Strategy" else "Create New Strategy",
-                style = MaterialTheme.typography.titleLarge,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Strategy Name") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("strategy_dialog_name"),
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Description / Notes") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                // Betting System Selector
-                Text("Betting System", style = MaterialTheme.typography.labelMedium, color = extra.mutedText)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    BettingSystemType.entries.filter { it != BettingSystemType.PROGRAMMER }.forEach { sys ->
-                        val active = selectedSystem == sys
-                        Surface(
-                            onClick = { selectedSystem = sys },
-                            shape = RoundedCornerShape(7.dp),
-                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .height(30.dp)
-                                .testTag("strategy_dialog_sys_${sys.name}"),
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp),
-                            ) {
-                                Text(
-                                    text = sys.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Live Multiplier & Target Preview Strip
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = extra.inputSurface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Payout: ${Formatters.decimal4(liveMult)}×",
-                            style = MonoNumericStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
-                            color = extra.profitSteady,
-                        )
-                        Text(
-                            text = "${if (isRollOver) "Over" else "Under"} ${Formatters.roll2(liveTarget)}",
-                            style = MonoNumericStyle.copy(fontSize = 11.5.sp),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = chanceText,
-                        onValueChange = { chanceText = it },
-                        label = { Text("Win Chance %") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = basePercentText,
-                        onValueChange = { basePercentText = it },
-                        label = { Text("Base Bet %") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (isRollOver) "Condition: Roll Over" else "Condition: Roll Under",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Switch(checked = isRollOver, onCheckedChange = { isRollOver = it })
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                // On Win Action (Reset vs Increase by %)
-                Text("On Win Action", style = MaterialTheme.typography.labelMedium, color = extra.mutedText)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = { onWinReset = true },
-                        modifier = Modifier.weight(1f).height(36.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (onWinReset) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                    ) {
-                        Text("Reset", style = MaterialTheme.typography.labelSmall)
-                    }
-                    OutlinedButton(
-                        onClick = { onWinReset = false },
-                        modifier = Modifier.weight(1f).height(36.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (!onWinReset) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                    ) {
-                        Text("Increase %", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-                if (!onWinReset) {
-                    OutlinedTextField(
-                        value = onWinIncreaseText,
-                        onValueChange = { onWinIncreaseText = it },
-                        label = { Text("On Win Increase %") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                // On Loss Action (Reset vs Increase by %)
-                Text("On Loss Action", style = MaterialTheme.typography.labelMedium, color = extra.mutedText)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = { onLossReset = true },
-                        modifier = Modifier.weight(1f).height(36.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (onLossReset) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                    ) {
-                        Text("Reset", style = MaterialTheme.typography.labelSmall)
-                    }
-                    OutlinedButton(
-                        onClick = { onLossReset = false },
-                        modifier = Modifier.weight(1f).height(36.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (!onLossReset) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                    ) {
-                        Text("Increase %", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-                if (!onLossReset) {
-                    OutlinedTextField(
-                        value = onLossIncreaseText,
-                        onValueChange = { onLossIncreaseText = it },
-                        label = { Text("On Loss Increase %") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                // Automation Rules: Flip High/Low & Reset Seed
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = switchStreakText,
-                        onValueChange = { switchStreakText = it.filter { c -> c.isDigit() } },
-                        label = { Text("Flip on Losses") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = resetSeedEveryText,
-                        onValueChange = { resetSeedEveryText = it.filter { c -> c.isDigit() } },
-                        label = { Text("Reset Seed / N") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                // Stop Limits: Stop Profit / Stop Loss
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = stopProfitText,
-                        onValueChange = { stopProfitText = it },
-                        label = { Text("Stop Profit ($coinSymbol)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = stopLossText,
-                        onValueChange = { stopLossText = it },
-                        label = { Text("Stop Loss ($coinSymbol)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                // Safety Caps: Max Bet Cap, Max Consecutive Losses, Target Bets Count
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = maxBetCapText,
-                        onValueChange = { maxBetCapText = it },
-                        label = { Text("Max Bet Cap (0=Off)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = maxLossesStopText,
-                        onValueChange = { maxLossesStopText = it.filter { c -> c.isDigit() } },
-                        label = { Text("Max Loss Streak") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                OutlinedTextField(
-                    value = targetBetsText,
-                    onValueChange = { targetBetsText = it.filter { c -> c.isDigit() } },
-                    label = { Text("Target Number of Bets (0 = Unlimited)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                // Speed Slider
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Bot Speed", style = MaterialTheme.typography.labelMedium, color = extra.mutedText)
-                    Text(
-                        text = "${betsPerSec.roundToInt()} bets/sec",
-                        style = MonoNumericStyle.copy(fontSize = 11.5.sp),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Slider(
-                    value = betsPerSec,
-                    onValueChange = { betsPerSec = it },
-                    valueRange = 1f..20f,
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val safeName = name.trim().ifEmpty { "${selectedSystem.label} Strategy" }
-                    val safeDesc = description.trim().ifEmpty {
-                        "${selectedSystem.label} • ${Formatters.roll2(parsedChance)}% ${if (isRollOver) "Over" else "Under"}"
-                    }
-                    onSave(
-                        StrategyEntity(
-                            id = if (isEditingExisting) initial!!.id else 0,
-                            name = safeName,
-                            description = safeDesc,
-                            winChance = parsedChance,
-                            isRollOver = isRollOver,
-                            baseBetPercent = (basePercentText.toDoubleOrNull() ?: 0.5).coerceIn(0.01, 100.0),
-                            onWinReset = onWinReset,
-                            onWinIncreasePercent = if (onWinReset) 0.0 else (onWinIncreaseText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
-                            onLossReset = onLossReset,
-                            onLossIncreasePercent = if (onLossReset) 0.0 else (onLossIncreaseText.toDoubleOrNull() ?: 100.0).coerceAtLeast(0.0),
-                            switchOnLossStreak = (switchStreakText.toIntOrNull() ?: 0).coerceAtLeast(0),
-                            stopOnProfit = (stopProfitText.toDoubleOrNull() ?: 10.0).coerceAtLeast(0.0),
-                            stopOnLoss = (stopLossText.toDoubleOrNull() ?: 25.0).coerceAtLeast(0.0),
-                            isCustom = true,
-                            bettingSystem = selectedSystem.name,
-                            maxBetCap = (maxBetCapText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
-                            resetSeedEveryBets = (resetSeedEveryText.toIntOrNull() ?: 0).coerceAtLeast(0),
-                            maxConsecutiveLossesStop = (maxLossesStopText.toIntOrNull() ?: 0).coerceAtLeast(0),
-                            targetBetsCount = (targetBetsText.toIntOrNull() ?: 0).coerceAtLeast(0),
-                            betsPerSecond = betsPerSec.coerceIn(1f, 20f),
-                        ),
-                    )
-                },
-                modifier = Modifier.testTag("strategy_dialog_save_button"),
-            ) {
-                Text(if (isEditingExisting) "Update" else "Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
 }

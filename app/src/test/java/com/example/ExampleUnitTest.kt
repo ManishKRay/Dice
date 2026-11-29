@@ -9,13 +9,27 @@ import com.example.data.ResetSeedRules
 import com.example.data.SiteApiRepository
 import com.example.data.StrategyEntity
 import com.example.data.SupportedCoin
+import com.example.data.DiceTab
 import com.example.data.ZigZagRules
 import com.example.engine.AutomationRuleCounters
 import com.example.engine.AutomationRuleEvaluator
+import com.example.engine.BetConditionTarget
+import com.example.engine.BetConditionTrigger
+import com.example.engine.BigMultiplierTracker
+import com.example.engine.ConditionExecutionRuntime
+import com.example.engine.ConditionMode
 import com.example.engine.DiceScriptEngine
+import com.example.engine.MiniAiVerdict
+import com.example.engine.OfflineMiniAiAgent
+import com.example.engine.PlayBlockStatus
+import com.example.engine.ProfitConditionComparator
+import com.example.engine.ProfitConditionMetric
 import com.example.engine.ProvablyFairEngine
 import com.example.engine.SafetyGuardEngine
 import com.example.engine.ScriptExecutionState
+import com.example.engine.StrategyConditionAction
+import com.example.engine.StrategyConditionBlock
+import com.example.engine.StrategyConditionEngine
 import com.example.service.BackgroundRunCoordinator
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -355,5 +369,196 @@ class ExampleUnitTest {
         BackgroundRunCoordinator.requestStop("Unit test notification stop")
         job.join()
         assertEquals("Unit test notification stop", receivedReason)
+    }
+
+    @Test
+    fun bigMultiplierTracker_tracksUnderOverDroughtsFrom5xTo9900xAndOutputsTopSuggestion() {
+        val parsed = BigMultiplierTracker.parseMultiplierList("2, 5, 10x, 50, 9900, 15000")
+        assertEquals(listOf(5.0, 10.0, 50.0, 9900.0), parsed)
+
+        // Default ladder tracks all 37 big multipliers across 5x to 9900x
+        val allBigState = BigMultiplierTracker.createInitial()
+        assertTrue(allBigState.trackedMultipliers.size >= 30)
+        assertEquals(5.0, allBigState.trackedMultipliers.first(), 0.001)
+        assertEquals(9900.0, allBigState.trackedMultipliers.last(), 0.001)
+        assertTrue(allBigState.trackedMultipliers.containsAll(listOf(5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 3300.0, 9900.0)))
+
+        var state = BigMultiplierTracker.createInitial(listOf(5.0, 100.0, 9900.0), houseEdgePercent = 1.0)
+        // Roll 15 mid-range numbers (50.00): misses both Under and Over for 5x, 100x, 9900x
+        repeat(15) {
+            state = BigMultiplierTracker.recordRoll(state, rolledNumber = 50.0, houseEdgePercent = 1.0)
+        }
+        assertEquals(15, state.totalObservedRolls)
+        // 5x expected gap is ~5.05 so ratio ~2.97 is highest overdue!
+        val top = state.topSuggestion
+        assertNotNull(top)
+        assertEquals(5.0, top!!.multiplier, 0.01)
+        assertEquals(15, top.underDrought)
+        assertEquals(15, top.overDrought)
+        assertEquals(5.0, state.rankedItems.first().multiplier, 0.01)
+
+        // Now hit 5x Under (roll = 10.0 < ~19.80), so 5x Under resets to 0 while 5x Over becomes 16!
+        state = BigMultiplierTracker.recordRoll(state, rolledNumber = 10.0, houseEdgePercent = 1.0)
+        val item5x = state.items.first { it.multiplier == 5.0 }
+        assertEquals(0, item5x.underDrought)
+        assertEquals(16, item5x.overDrought)
+        assertTrue(item5x.bestIsOver)
+    }
+
+    @Test
+    fun offlineMiniAiAgent_enforcesLayer1HardGuardrailsAtZeroMs() {
+        val unblocked = PlayBlockStatus(isBlocked = false)
+
+        // 1. -10% session loss hard stop always triggers first
+        val lossStop = OfflineMiniAiAgent.evaluate(
+            balance = 90.0,
+            referenceBalance = 100.0,
+            sessionProfit = -10.5,
+            peakSessionProfit = 0.0,
+            currentBet = 1.0,
+            winChance = 49.5,
+            wins = 2,
+            losses = 12,
+            currentLossStreak = 4,
+            lossStreakSuggestThreshold = 6,
+            playBlockStatus = unblocked,
+            coinSymbol = "USDT",
+        )
+        assertEquals(MiniAiVerdict.HARD_STOP, lossStop.verdict)
+        assertTrue(lossStop.guardrailTriggered)
+        assertTrue(lossStop.headline.contains("-10%"))
+
+        // 2. +3% profit target triggers STOP_PROFIT
+        val profitStop = OfflineMiniAiAgent.evaluate(
+            balance = 103.5,
+            referenceBalance = 100.0,
+            sessionProfit = 3.5,
+            peakSessionProfit = 3.5,
+            currentBet = 1.0,
+            winChance = 49.5,
+            wins = 10,
+            losses = 5,
+            currentLossStreak = 0,
+            lossStreakSuggestThreshold = 6,
+            playBlockStatus = unblocked,
+            coinSymbol = "USDT",
+        )
+        assertEquals(MiniAiVerdict.STOP_PROFIT, profitStop.verdict)
+        assertTrue(profitStop.guardrailTriggered)
+
+        // 3. Editable loss streak suggestion (e.g. custom 4 losses) triggers Layer 1 caution
+        val streakWarn = OfflineMiniAiAgent.evaluate(
+            balance = 98.0,
+            referenceBalance = 100.0,
+            sessionProfit = -2.0,
+            peakSessionProfit = 0.0,
+            currentBet = 0.5,
+            winChance = 49.5,
+            wins = 5,
+            losses = 9,
+            currentLossStreak = 4,
+            lossStreakSuggestThreshold = 4,
+            playBlockStatus = unblocked,
+            coinSymbol = "USDT",
+        )
+        assertEquals(MiniAiVerdict.CAUTION, streakWarn.verdict)
+        assertTrue(streakWarn.guardrailTriggered)
+        assertTrue(streakWarn.headline.contains("4 Losses"))
+
+        // 4. Active Cooldown / Night Ban lock overrides everything
+        val lockStop = OfflineMiniAiAgent.evaluate(
+            balance = 100.0,
+            referenceBalance = 100.0,
+            sessionProfit = 0.0,
+            peakSessionProfit = 0.0,
+            currentBet = 0.5,
+            winChance = 49.5,
+            wins = 0,
+            losses = 0,
+            currentLossStreak = 0,
+            lossStreakSuggestThreshold = 6,
+            playBlockStatus = PlayBlockStatus(isBlocked = true, title = "Cooldown Active", reason = "Break", remainingText = "00h 15m 00s"),
+            coinSymbol = "USDT",
+        )
+        assertEquals(MiniAiVerdict.HARD_STOP, lockStop.verdict)
+        assertTrue(lockStop.guardrailTriggered)
+    }
+
+    @Test
+    fun strategyConditionEngine_serializesAndExecutesTopDownOrder() {
+        val blocks = listOf(
+            StrategyConditionBlock(
+                id = 1L,
+                mode = ConditionMode.BET,
+                betTrigger = BetConditionTrigger.EVERY_STREAK_OF,
+                betCountValue = 2,
+                betTarget = BetConditionTarget.LOSSES,
+                action = StrategyConditionAction.INCREASE_BET_AMOUNT,
+                actionValue = 100.0,
+            ),
+            StrategyConditionBlock(
+                id = 2L,
+                mode = ConditionMode.BET,
+                betTrigger = BetConditionTrigger.FIRST_STREAK_OF,
+                betCountValue = 2,
+                betTarget = BetConditionTarget.LOSSES,
+                action = StrategyConditionAction.SWITCH_OVER_UNDER,
+                actionValue = 0.0,
+            ),
+            StrategyConditionBlock(
+                id = 3L,
+                mode = ConditionMode.PROFIT,
+                profitMetric = ProfitConditionMetric.PROFIT,
+                profitComparator = ProfitConditionComparator.GREATER_OR_EQUAL,
+                profitThresholdValue = 5.0,
+                action = StrategyConditionAction.STOP_AUTOBET,
+                actionValue = 0.0,
+            ),
+        )
+
+        val serialized = StrategyConditionEngine.serialize(blocks)
+        val deserialized = StrategyConditionEngine.deserialize(serialized)
+        assertEquals(3, deserialized.size)
+        assertEquals(StrategyConditionAction.SWITCH_OVER_UNDER, deserialized[1].action)
+        assertEquals(ConditionMode.PROFIT, deserialized[2].mode)
+
+        val rt = ConditionExecutionRuntime(
+            baseBet = 1.0,
+            baseWinChance = 49.5,
+            currentBet = 1.0,
+            currentWinChance = 49.5,
+            isRollOver = true,
+            balance = 100.0,
+        )
+        // Loss 1: streak=1 (no condition triggers)
+        StrategyConditionEngine.evaluateTopDown(deserialized, rt, lastBetWasWin = false, betProfit = -1.0, balanceAfter = 99.0)
+        assertEquals(1.0, rt.currentBet, 0.0001)
+        assertTrue(rt.isRollOver)
+
+        // Loss 2: streak=2 -> C1 doubles bet to 2.0, C2 flips to Under
+        StrategyConditionEngine.evaluateTopDown(deserialized, rt, lastBetWasWin = false, betProfit = -1.0, balanceAfter = 98.0)
+        assertEquals(2.0, rt.currentBet, 0.0001)
+        assertFalse(rt.isRollOver)
+
+        // Win with +8.0 profit -> net runProfit = +6.0 >= 5.0 -> C3 triggers STOP_AUTOBET
+        StrategyConditionEngine.evaluateTopDown(deserialized, rt, lastBetWasWin = true, betProfit = 8.0, balanceAfter = 106.0)
+        assertTrue(rt.shouldStop)
+    }
+
+    @Test
+    fun settings_cooldownMinutesAndAllTabHidingWorkCorrectly() {
+        val s1 = AppSettings(cooldownHours = 1, cooldownMinutes = 30)
+        assertEquals(90, s1.totalCooldownMinutes)
+        assertEquals("1h 30m", s1.cooldownDurationLabel)
+
+        val s2 = AppSettings(cooldownHours = 0, cooldownMinutes = 15)
+        assertEquals(15, s2.totalCooldownMinutes)
+        assertEquals("15m", s2.cooldownDurationLabel)
+
+        val sTabs = AppSettings(hiddenTabs = setOf(DiceTab.SCRIPT.id, DiceTab.VERIFY.id, DiceTab.BOT.id))
+        assertTrue(sTabs.isTabHidden(DiceTab.SCRIPT))
+        assertTrue(sTabs.isTabHidden(DiceTab.VERIFY))
+        assertTrue(sTabs.isTabHidden(DiceTab.BOT))
+        assertFalse(sTabs.isTabHidden(DiceTab.MANUAL))
     }
 }

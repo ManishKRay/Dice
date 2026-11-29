@@ -33,13 +33,18 @@ import com.example.data.AppSettings
 import com.example.data.CoinRate
 import com.example.data.Formatters
 import com.example.data.ModeStats
+import com.example.engine.BigMultiplierSuggestionState
+import com.example.engine.MiniAiAgentAdvice
+import com.example.engine.MultiplierDroughtItem
 import com.example.ui.components.BalanceAndSeedLine
 import com.example.ui.components.BalancePercentAndTargetLine
 import com.example.ui.components.BetAmountField
+import com.example.ui.components.BigMultiplierSuggestionCard
 import com.example.ui.components.CompactNumericInput
 import com.example.ui.components.DiceSliderCard
 import com.example.ui.components.LiveProfitGraphAndStatsCard
 import com.example.ui.components.MultiplierRollChanceCard
+import com.example.ui.components.OfflineMiniAiAgentCard
 import com.example.ui.components.RecentRollsLine
 import com.example.ui.components.SliderChanceToggleRow
 import com.example.ui.components.StreakStatsLine
@@ -55,6 +60,9 @@ fun ManualScreen(
     stats: ModeStats,
     isPlayBlocked: Boolean,
     manualCooldownRemainingMs: Long,
+    bigMultiplierState: BigMultiplierSuggestionState,
+    miniAiAdvice: MiniAiAgentAdvice,
+    anyRunning: Boolean,
     onOpenBalanceDialog: () -> Unit,
     onOpenClientSeedDialog: () -> Unit,
     onToggleHideSliderChance: () -> Unit,
@@ -70,6 +78,11 @@ fun ManualScreen(
     onHalfBet: () -> Unit,
     onDoubleBet: () -> Unit,
     onPlaceBet: () -> Unit,
+    onStopRun: () -> Unit,
+    onTakeBreak: () -> Unit,
+    onApplyBigMultiplier: (MultiplierDroughtItem) -> Unit,
+    onUpdateTrackedMultipliers: (String) -> Unit,
+    onResetBigMultiplierDroughts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
@@ -147,6 +160,31 @@ fun ManualScreen(
                         onChanceCommit = onChanceCommit,
                     )
                 }
+            }
+        }
+
+        // Offline Mini AI Agent (Layer 1 Hard Guardrails, 0 ms)
+        if (settings.miniAiAgentEnabled) {
+            item(key = "manual_mini_ai_agent") {
+                OfflineMiniAiAgentCard(
+                    advice = miniAiAdvice,
+                    anyRunning = anyRunning,
+                    onStopRun = onStopRun,
+                    onTakeBreak = onTakeBreak,
+                )
+            }
+        }
+
+        // Big Multiplier Roll Suggestion (5x - 9900x Drought Tracker)
+        if (settings.bigMultiplierSuggestionEnabled) {
+            item(key = "manual_big_multiplier_suggestion") {
+                BigMultiplierSuggestionCard(
+                    state = bigMultiplierState,
+                    trackedCsv = settings.trackedMultipliersCsv,
+                    onApplySuggestion = onApplyBigMultiplier,
+                    onUpdateMultipliers = onUpdateTrackedMultipliers,
+                    onResetDroughts = onResetBigMultiplierDroughts,
+                )
             }
         }
 

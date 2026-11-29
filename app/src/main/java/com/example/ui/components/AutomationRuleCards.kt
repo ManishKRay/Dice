@@ -54,6 +54,10 @@ fun ResetSeedRulesCard(
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val collapseSignal = LocalDrawerCollapseSignal.current
+    LaunchedEffect(collapseSignal.epoch) {
+        if (collapseSignal.epoch > 0) expanded = collapseSignal.expanded
+    }
     var profitText by remember { mutableStateOf(Formatters.crypto8(rules.afterProfitAmount)) }
     var lossText by remember { mutableStateOf(Formatters.crypto8(rules.afterLossAmount)) }
 
@@ -152,6 +156,10 @@ fun BotSpeedCard(
 ) {
     val extra = LocalDiceBotColors.current
     var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val collapseSignal = LocalDrawerCollapseSignal.current
+    LaunchedEffect(collapseSignal.epoch) {
+        if (collapseSignal.epoch > 0) expanded = collapseSignal.expanded
+    }
     var speedText by remember { mutableStateOf(String.format(Locale.US, "%.5f", config.betsPerSecond)) }
 
     LaunchedEffect(config.betsPerSecond) {
@@ -222,6 +230,10 @@ fun ZigZagRulesCard(
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val collapseSignal = LocalDrawerCollapseSignal.current
+    LaunchedEffect(collapseSignal.epoch) {
+        if (collapseSignal.epoch > 0) expanded = collapseSignal.expanded
+    }
 
     CollapsibleAutomationCard(
         title = "Zig Zag / High low",

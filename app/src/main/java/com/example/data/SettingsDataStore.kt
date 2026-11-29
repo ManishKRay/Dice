@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -27,6 +28,7 @@ class SettingsDataStore(private val context: Context) {
         val SHOW_USD = booleanPreferencesKey("show_usd_value")
         val HIDE_HISTORY = booleanPreferencesKey("hide_history_tab")
         val HIDE_SCRIPT = booleanPreferencesKey("hide_script_tab")
+        val HIDDEN_TABS = stringSetPreferencesKey("hidden_tabs_set")
         val HIDE_SLIDER_CHANCE = booleanPreferencesKey("hide_slider_and_chance")
         val SELECTED_COIN = stringPreferencesKey("selected_coin")
         val BALANCE = doublePreferencesKey("balance")
@@ -50,6 +52,7 @@ class SettingsDataStore(private val context: Context) {
         val TARGET_COOLDOWN_ENABLED = booleanPreferencesKey("target_cooldown_enabled")
         val BELOW_80_COOLDOWN_ENABLED = booleanPreferencesKey("below_80_cooldown_enabled")
         val COOLDOWN_HOURS = intPreferencesKey("cooldown_hours")
+        val COOLDOWN_MINUTES = intPreferencesKey("cooldown_minutes")
         val COOLDOWN_UNTIL_MS = longPreferencesKey("cooldown_until_ms")
         val COOLDOWN_REASON = stringPreferencesKey("cooldown_reason")
         val PLAY_WITH_10_PERCENT = booleanPreferencesKey("play_with_10_percent")
@@ -84,9 +87,13 @@ class SettingsDataStore(private val context: Context) {
         val TELEGRAM_CHAT_ID = stringPreferencesKey("telegram_chat_id")
         val BETTING_SYSTEM = stringPreferencesKey("active_betting_system")
         val BACKGROUND_RUN_ENABLED = booleanPreferencesKey("background_run_enabled")
+        val ALWAYS_KEEP_ALIVE_BG = booleanPreferencesKey("always_keep_alive_bg")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
         val MANUAL_BET_DELAY_SEC = doublePreferencesKey("manual_bet_delay_sec")
         val DEMO_BALANCE_CLEARED = booleanPreferencesKey("demo_balance_cleared_v1")
+        val BIG_MULT_SUGGEST_ENABLED = booleanPreferencesKey("big_mult_suggest_enabled")
+        val TRACKED_MULTIPLIERS_CSV = stringPreferencesKey("tracked_multipliers_csv")
+        val MINI_AI_AGENT_ENABLED = booleanPreferencesKey("mini_ai_agent_enabled")
     }
 
     val settingsFlow: Flow<AppSettings> = context.diceBotDataStore.data
@@ -101,6 +108,11 @@ class SettingsDataStore(private val context: Context) {
                 showUsdValue = prefs[Keys.SHOW_USD] ?: true,
                 hideHistoryTab = prefs[Keys.HIDE_HISTORY] ?: false,
                 hideScriptTab = prefs[Keys.HIDE_SCRIPT] ?: false,
+                hiddenTabs = buildSet {
+                    prefs[Keys.HIDDEN_TABS]?.let { addAll(it) }
+                    if (prefs[Keys.HIDE_HISTORY] == true) add(DiceTab.HISTORY.id)
+                    if (prefs[Keys.HIDE_SCRIPT] == true) add(DiceTab.SCRIPT.id)
+                },
                 hideSliderAndChance = prefs[Keys.HIDE_SLIDER_CHANCE] ?: false,
                 selectedCoin = SupportedCoin.fromSymbol(prefs[Keys.SELECTED_COIN] ?: SupportedCoin.USDT.symbol),
                 balance = currentBal,
@@ -120,7 +132,8 @@ class SettingsDataStore(private val context: Context) {
                 autoVaultPercent = (prefs[Keys.AUTO_VAULT_PERCENT] ?: 50).coerceIn(5, 100),
                 targetCooldownEnabled = prefs[Keys.TARGET_COOLDOWN_ENABLED] ?: true,
                 below80CooldownEnabled = prefs[Keys.BELOW_80_COOLDOWN_ENABLED] ?: true,
-                cooldownHours = (prefs[Keys.COOLDOWN_HOURS] ?: 6).coerceIn(1, 72),
+                cooldownHours = (prefs[Keys.COOLDOWN_HOURS] ?: 6).coerceIn(0, 72),
+                cooldownMinutes = (prefs[Keys.COOLDOWN_MINUTES] ?: 0).coerceIn(0, 59),
                 cooldownUntilEpochMs = (prefs[Keys.COOLDOWN_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
                 cooldownReason = prefs[Keys.COOLDOWN_REASON] ?: "",
                 playWithTenPercentBalance = prefs[Keys.PLAY_WITH_10_PERCENT] ?: false,
@@ -153,8 +166,18 @@ class SettingsDataStore(private val context: Context) {
                 telegramChatId = prefs[Keys.TELEGRAM_CHAT_ID] ?: "",
                 activeBettingSystem = BettingSystemType.fromName(prefs[Keys.BETTING_SYSTEM] ?: BettingSystemType.MARTINGALE.name),
                 backgroundRunEnabled = prefs[Keys.BACKGROUND_RUN_ENABLED] ?: true,
+                alwaysKeepAliveBackground = prefs[Keys.ALWAYS_KEEP_ALIVE_BG] ?: false,
                 keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: true,
                 manualBetDelaySec = (prefs[Keys.MANUAL_BET_DELAY_SEC] ?: 0.0).coerceIn(0.0, 120.0),
+                bigMultiplierSuggestionEnabled = prefs[Keys.BIG_MULT_SUGGEST_ENABLED] ?: true,
+                trackedMultipliersCsv = prefs[Keys.TRACKED_MULTIPLIERS_CSV].let { raw ->
+                    if (raw.isNullOrBlank() || raw == com.example.engine.BigMultiplierSuggestionState.LEGACY_DEFAULT_CSV) {
+                        com.example.engine.BigMultiplierSuggestionState.DEFAULT_MULTIPLIERS_CSV
+                    } else {
+                        raw
+                    }
+                },
+                miniAiAgentEnabled = prefs[Keys.MINI_AI_AGENT_ENABLED] ?: true,
             )
         }
 
@@ -171,15 +194,53 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setHideHistoryTab(hidden: Boolean) {
-        context.diceBotDataStore.edit { it[Keys.HIDE_HISTORY] = hidden }
+        setTabHidden(DiceTab.HISTORY, hidden)
     }
 
     suspend fun setHideScriptTab(hidden: Boolean) {
-        context.diceBotDataStore.edit { it[Keys.HIDE_SCRIPT] = hidden }
+        setTabHidden(DiceTab.SCRIPT, hidden)
+    }
+
+    suspend fun setTabHidden(tab: DiceTab, hidden: Boolean) {
+        context.diceBotDataStore.edit { prefs ->
+            val current = buildSet {
+                prefs[Keys.HIDDEN_TABS]?.let { addAll(it) }
+                if (prefs[Keys.HIDE_HISTORY] == true) add(DiceTab.HISTORY.id)
+                if (prefs[Keys.HIDE_SCRIPT] == true) add(DiceTab.SCRIPT.id)
+            }.toMutableSet()
+
+            if (hidden) {
+                // Keep at least 1 tab visible at all times
+                if (current.size < DiceTab.entries.size - 1) {
+                    current.add(tab.id)
+                }
+            } else {
+                current.remove(tab.id)
+            }
+            prefs[Keys.HIDDEN_TABS] = current
+            prefs[Keys.HIDE_HISTORY] = current.contains(DiceTab.HISTORY.id)
+            prefs[Keys.HIDE_SCRIPT] = current.contains(DiceTab.SCRIPT.id)
+        }
     }
 
     suspend fun setHideSliderAndChance(hidden: Boolean) {
         context.diceBotDataStore.edit { it[Keys.HIDE_SLIDER_CHANCE] = hidden }
+    }
+
+    suspend fun setBigMultiplierSuggestionEnabled(enabled: Boolean) {
+        context.diceBotDataStore.edit { it[Keys.BIG_MULT_SUGGEST_ENABLED] = enabled }
+    }
+
+    suspend fun setTrackedMultipliersCsv(csv: String) {
+        context.diceBotDataStore.edit { it[Keys.TRACKED_MULTIPLIERS_CSV] = csv }
+    }
+
+    suspend fun setMiniAiAgentEnabled(enabled: Boolean) {
+        context.diceBotDataStore.edit { it[Keys.MINI_AI_AGENT_ENABLED] = enabled }
+    }
+
+    suspend fun setTiltWarnLosses(count: Int) {
+        context.diceBotDataStore.edit { it[Keys.TILT_WARN_LOSSES] = count.coerceIn(0, 50) }
     }
 
     suspend fun setSelectedCoin(coin: SupportedCoin) {
@@ -324,10 +385,15 @@ class SettingsDataStore(private val context: Context) {
         context.diceBotDataStore.edit { it[Keys.BETTING_SYSTEM] = system.name }
     }
 
-    suspend fun updateBackgroundRunConfig(backgroundRunEnabled: Boolean, keepScreenAwake: Boolean) {
+    suspend fun updateBackgroundRunConfig(
+        backgroundRunEnabled: Boolean,
+        keepScreenAwake: Boolean,
+        alwaysKeepAliveBackground: Boolean = false,
+    ) {
         context.diceBotDataStore.edit {
             it[Keys.BACKGROUND_RUN_ENABLED] = backgroundRunEnabled
             it[Keys.KEEP_SCREEN_AWAKE] = keepScreenAwake
+            it[Keys.ALWAYS_KEEP_ALIVE_BG] = alwaysKeepAliveBackground
         }
     }
 
@@ -364,7 +430,17 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setCooldownHours(hours: Int) {
-        context.diceBotDataStore.edit { it[Keys.COOLDOWN_HOURS] = hours.coerceIn(1, 72) }
+        setCooldownDuration(hours, 0)
+    }
+
+    suspend fun setCooldownDuration(hours: Int, minutes: Int) {
+        val safeH = hours.coerceIn(0, 72)
+        var safeM = minutes.coerceIn(0, 59)
+        if (safeH == 0 && safeM == 0) safeM = 1
+        context.diceBotDataStore.edit {
+            it[Keys.COOLDOWN_HOURS] = safeH
+            it[Keys.COOLDOWN_MINUTES] = safeM
+        }
     }
 
     suspend fun activateCooldown(untilEpochMs: Long, reason: String) {

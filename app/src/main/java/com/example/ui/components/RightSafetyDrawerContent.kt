@@ -23,7 +23,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NightlightRound
 import androidx.compose.material.icons.filled.PauseCircle
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TrendingDown
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -88,10 +92,18 @@ fun RightSafetyDrawerContent(
     botSpeedConfig: BotSpeedConfig,
     zigZagRules: ZigZagRules,
     onSelectSection: (RightDrawerSection) -> Unit,
-    onToggleHideSliderChance: (Boolean) -> Unit,
+    onSaveBetSafetyLimits: (
+        maxBetLimit: Double,
+        globalStopLoss: Double,
+        maxLossStreakStop: Int,
+        confirmHighBets: Boolean,
+        betDelayMs: Long,
+        manualBetDelaySec: Double,
+    ) -> Unit,
+    onSetLossStreakSuggestion: (Int) -> Unit,
     onToggleTargetCooldown: (Boolean) -> Unit,
     onToggleBelow80Cooldown: (Boolean) -> Unit,
-    onSelectCooldownHours: (Int) -> Unit,
+    onSetCooldownDuration: (hours: Int, minutes: Int) -> Unit,
     onTakeBreakNow: () -> Unit,
     onResetReferenceBalance: () -> Unit,
     onResetDailyWeeklyNet: () -> Unit,
@@ -109,8 +121,10 @@ fun RightSafetyDrawerContent(
     onUpdateResetSeedRules: ((ResetSeedRules) -> ResetSeedRules) -> Unit,
     onUpdateBotSpeedConfig: ((BotSpeedConfig) -> BotSpeedConfig) -> Unit,
     onUpdateZigZagRules: ((ZigZagRules) -> ZigZagRules) -> Unit,
+    onToggleFloatingHud: (Boolean) -> Unit,
     onUpdateFeedbackAndHud: (Int, Boolean, Boolean, Boolean, Float, Boolean) -> Unit,
-    onUpdateBackgroundRun: (Boolean, Boolean) -> Unit,
+    onUpdateBackgroundRun: (Boolean, Boolean, Boolean) -> Unit,
+    onRequestOverlayPermission: () -> Unit,
     onLaunchAmoledSaver: () -> Unit,
     onSaveWebhookAlerts: (Boolean, String, String, String) -> Unit,
     onTestWebhookAlerts: (String, String, String) -> Unit,
@@ -120,6 +134,8 @@ fun RightSafetyDrawerContent(
     drawerWidth: Dp = 340.dp,
 ) {
     val extra = LocalDiceBotColors.current
+    var allMinimized by remember { mutableStateOf(false) }
+    var collapseEpoch by remember { mutableIntStateOf(0) }
 
     // Force LTR layout inside the RTL right-side drawer sheet
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -133,40 +149,79 @@ fun RightSafetyDrawerContent(
                     .statusBarsPadding()
                     .navigationBarsPadding(),
             ) {
-                // Header
+                // Header with Minimize All / Expand All button
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(38.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(21.dp),
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(9.dp))
+                        Column {
+                            Text(
+                                text = "Guard, Site & Rules",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "Safety, Stake API & alerts",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extra.mutedText,
+                                maxLines = 1,
                             )
                         }
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = "Guard, Site & Bot Rules",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Safety guards, Stake/mirrors, rules & alerts",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = extra.mutedText,
-                        )
+
+                    Spacer(Modifier.width(6.dp))
+
+                    Surface(
+                        onClick = {
+                            allMinimized = !allMinimized
+                            collapseEpoch++
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.testTag("right_drawer_minimize_all_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (allMinimized) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                                contentDescription = if (allMinimized) "Expand all features" else "Minimize all features",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Text(
+                                text = if (allMinimized) "Expand" else "Min All",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                 }
 
@@ -204,21 +259,28 @@ fun RightSafetyDrawerContent(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                CompositionLocalProvider(
+                    LocalDrawerCollapseSignal provides DrawerCollapseSignal(
+                        epoch = collapseEpoch,
+                        expanded = !allMinimized,
+                    ),
                 ) {
-                    when (selectedSection) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        when (selectedSection) {
                         RightDrawerSection.SAFETY -> SafetyTabContent(
                             settings = settings,
                             playBlockStatus = playBlockStatus,
-                            onToggleHideSliderChance = onToggleHideSliderChance,
+                            onSaveBetSafetyLimits = onSaveBetSafetyLimits,
+                            onSetLossStreakSuggestion = onSetLossStreakSuggestion,
                             onToggleTargetCooldown = onToggleTargetCooldown,
                             onToggleBelow80Cooldown = onToggleBelow80Cooldown,
-                            onSelectCooldownHours = onSelectCooldownHours,
+                            onSetCooldownDuration = onSetCooldownDuration,
                             onTakeBreakNow = onTakeBreakNow,
                             onResetReferenceBalance = onResetReferenceBalance,
                             onResetDailyWeeklyNet = onResetDailyWeeklyNet,
@@ -250,8 +312,10 @@ fun RightSafetyDrawerContent(
                             onUpdateResetSeedRules = onUpdateResetSeedRules,
                             onUpdateBotSpeedConfig = onUpdateBotSpeedConfig,
                             onUpdateZigZagRules = onUpdateZigZagRules,
+                            onToggleFloatingHud = onToggleFloatingHud,
                             onUpdateFeedbackAndHud = onUpdateFeedbackAndHud,
                             onUpdateBackgroundRun = onUpdateBackgroundRun,
+                            onRequestOverlayPermission = onRequestOverlayPermission,
                             onLaunchAmoledSaver = {
                                 onCloseDrawer()
                                 onLaunchAmoledSaver()
@@ -265,6 +329,7 @@ fun RightSafetyDrawerContent(
                             onExportConfigJson = onExportConfigJson,
                             onImportConfigJson = onImportConfigJson,
                         )
+                        }
                     }
                 }
             }
@@ -276,10 +341,11 @@ fun RightSafetyDrawerContent(
 private fun SafetyTabContent(
     settings: AppSettings,
     playBlockStatus: PlayBlockStatus,
-    onToggleHideSliderChance: (Boolean) -> Unit,
+    onSaveBetSafetyLimits: (Double, Double, Int, Boolean, Long, Double) -> Unit,
+    onSetLossStreakSuggestion: (Int) -> Unit,
     onToggleTargetCooldown: (Boolean) -> Unit,
     onToggleBelow80Cooldown: (Boolean) -> Unit,
-    onSelectCooldownHours: (Int) -> Unit,
+    onSetCooldownDuration: (Int, Int) -> Unit,
     onTakeBreakNow: () -> Unit,
     onResetReferenceBalance: () -> Unit,
     onResetDailyWeeklyNet: () -> Unit,
@@ -307,7 +373,20 @@ private fun SafetyTabContent(
         }
     }
 
+    // Bet & Loss Limits drafts
+    var maxBetText by remember { mutableStateOf(if (settings.maxBetLimit > 0.0) settings.maxBetLimit.toString() else "0") }
+    var stopLossText by remember { mutableStateOf(if (settings.globalStopLoss > 0.0) settings.globalStopLoss.toString() else "0") }
+    var maxStreakStopText by remember { mutableStateOf(settings.maxLossStreakStop.toString()) }
+    var autoDelayMsText by remember { mutableStateOf(settings.betDelayMs.toString()) }
+    var confirmHighBets by remember { mutableStateOf(settings.confirmHighBets) }
+
+    // Editable Loss Streak Suggestion (default 6 or any custom number!)
+    var lossStreakSuggestText by remember { mutableStateOf(settings.tiltWarnLosses.toString()) }
+
+    // Cooldown Hours + Minutes
     var customHoursText by remember { mutableStateOf(settings.cooldownHours.toString()) }
+    var customMinutesText by remember { mutableStateOf(settings.cooldownMinutes.toString()) }
+
     var manualDelayText by remember {
         mutableStateOf(
             if (settings.manualBetDelaySec == settings.manualBetDelaySec.toInt().toDouble()) {
@@ -336,7 +415,14 @@ private fun SafetyTabContent(
     var bioEnabledDraft by remember { mutableStateOf(settings.biometricLockEnabled) }
 
     LaunchedEffect(settings) {
+        maxBetText = if (settings.maxBetLimit > 0.0) settings.maxBetLimit.toString() else "0"
+        stopLossText = if (settings.globalStopLoss > 0.0) settings.globalStopLoss.toString() else "0"
+        maxStreakStopText = settings.maxLossStreakStop.toString()
+        autoDelayMsText = settings.betDelayMs.toString()
+        confirmHighBets = settings.confirmHighBets
+        lossStreakSuggestText = settings.tiltWarnLosses.toString()
         customHoursText = settings.cooldownHours.toString()
+        customMinutesText = settings.cooldownMinutes.toString()
         manualDelayText = if (settings.manualBetDelaySec == settings.manualBetDelaySec.toInt().toDouble()) {
             settings.manualBetDelaySec.toInt().toString()
         } else {
@@ -382,15 +468,65 @@ private fun SafetyTabContent(
                 )
                 Text(
                     text = "Remaining: ${playBlockStatus.remainingText}",
-                    style = MonoNumericStyle.copy(fontSize = 12.sp),
+                    style = MonoNumericStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                     color = extra.warningAccent,
                 )
             }
         }
     }
 
-    // 1. Cooldown Timing Section
-    DrawerSectionCard(icon = Icons.Default.Timer, title = "Cooldown Period Controls") {
+    // 1. Editable Loss Streak Suggestion (6 or any custom number)
+    DrawerSectionCard(icon = Icons.Default.WarningAmber, title = "Loss Streak Suggestion") {
+        Text(
+            text = "Alerts you & triggers Offline Mini AI Agent suggestion after N consecutive losses (e.g. 6, or set any number; 0 = Off).",
+            style = MaterialTheme.typography.bodySmall,
+            color = extra.mutedText,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            listOf(0 to "Off", 4 to "4L", 6 to "6L", 8 to "8L", 10 to "10L").forEach { (cnt, label) ->
+                SelectableChipPill(
+                    text = label,
+                    selected = settings.tiltWarnLosses == cnt,
+                    onClick = {
+                        lossStreakSuggestText = cnt.toString()
+                        onSetLossStreakSuggestion(cnt)
+                    },
+                    modifier = Modifier.weight(1f),
+                    testTag = "loss_streak_suggest_chip_$cnt",
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CompactNumericInput(
+                value = lossStreakSuggestText,
+                onValueChange = { lossStreakSuggestText = it.filter { c -> c.isDigit() }.take(3) },
+                suffix = "losses",
+                modifier = Modifier.weight(1f),
+                testTag = "loss_streak_suggest_input",
+            )
+            OutlinedButton(
+                onClick = {
+                    val parsed = lossStreakSuggestText.toIntOrNull()?.coerceIn(0, 200) ?: 6
+                    onSetLossStreakSuggestion(parsed)
+                },
+                modifier = Modifier
+                    .height(40.dp)
+                    .testTag("loss_streak_suggest_save_button"),
+            ) {
+                Text("Set", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    // 2. Cooldown Timing Section (Now supports BOTH Hours and Minutes!)
+    DrawerSectionCard(icon = Icons.Default.Timer, title = "Cooldown Period (Hours & Minutes)") {
         DrawerSwitchRow(
             title = "Target Achieved Cooldown",
             subtitle = "Lock play once target profit is reached",
@@ -424,7 +560,7 @@ private fun SafetyTabContent(
                     Text("80% Floor ($coin)", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
                     Text(
                         text = Formatters.crypto8(floor80),
-                        style = MonoNumericStyle.copy(fontSize = 11.5.sp),
+                        style = MonoNumericStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
@@ -433,23 +569,34 @@ private fun SafetyTabContent(
                     modifier = Modifier.height(32.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
-                    Text("Set Base", style = MaterialTheme.typography.labelSmall)
+                    Text("Set Base", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                 }
             }
         }
 
-        Text("Cooldown Timing (Hours)", style = MaterialTheme.typography.labelMedium, color = extra.mutedText)
+        Text("Quick Presets (Minutes & Hours)", style = MaterialTheme.typography.labelMedium, color = extra.mutedText)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            SafetyGuardEngine.COOLDOWN_HOUR_OPTIONS.forEach { hrs ->
+            val presets = listOf(
+                Triple(0, 15, "15m"),
+                Triple(0, 30, "30m"),
+                Triple(1, 0, "1h"),
+                Triple(6, 0, "6h"),
+                Triple(12, 0, "12h"),
+            )
+            presets.forEach { (h, m, label) ->
                 SelectableChipPill(
-                    text = "${hrs}h",
-                    selected = settings.cooldownHours == hrs,
-                    onClick = { onSelectCooldownHours(hrs) },
+                    text = label,
+                    selected = settings.cooldownHours == h && settings.cooldownMinutes == m,
+                    onClick = {
+                        customHoursText = h.toString()
+                        customMinutesText = m.toString()
+                        onSetCooldownDuration(h, m)
+                    },
                     modifier = Modifier.weight(1f),
-                    testTag = "cooldown_hours_$hrs",
+                    testTag = "cooldown_preset_${h}h_${m}m",
                 )
             }
         }
@@ -461,19 +608,29 @@ private fun SafetyTabContent(
         ) {
             CompactNumericInput(
                 value = customHoursText,
-                onValueChange = { customHoursText = it.filter { c -> c.isDigit() } },
-                suffix = "hrs",
+                onValueChange = { customHoursText = it.filter { c -> c.isDigit() }.take(2) },
+                suffix = "hr",
                 modifier = Modifier.weight(1f),
                 testTag = "cooldown_custom_hours_input",
             )
+            CompactNumericInput(
+                value = customMinutesText,
+                onValueChange = { customMinutesText = it.filter { c -> c.isDigit() }.take(2) },
+                suffix = "min",
+                modifier = Modifier.weight(1f),
+                testTag = "cooldown_custom_minutes_input",
+            )
             OutlinedButton(
                 onClick = {
-                    val parsed = customHoursText.toIntOrNull()?.coerceIn(1, 72) ?: 6
-                    onSelectCooldownHours(parsed)
+                    val h = customHoursText.toIntOrNull()?.coerceIn(0, 72) ?: 0
+                    val m = customMinutesText.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                    onSetCooldownDuration(h, m)
                 },
-                modifier = Modifier.height(40.dp),
+                modifier = Modifier
+                    .height(40.dp)
+                    .testTag("cooldown_duration_set_button"),
             ) {
-                Text("Set")
+                Text("Set", fontWeight = FontWeight.Bold)
             }
         }
 
@@ -487,11 +644,85 @@ private fun SafetyTabContent(
         ) {
             Icon(Icons.Default.PauseCircle, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Take ${settings.cooldownHours}h Break Now")
+            Text("Take ${settings.cooldownDurationLabel} Break Now", fontWeight = FontWeight.Bold)
         }
     }
 
-    // 2. Global Auto-Pause Guards (Screenshot 3: Bankroll Floor, Trailing Stop, Daily/Weekly Budgets, Win-Goal Vault Lock)
+    // 3. Bet & Loss Safety Limits (consolidated here cleanly from Left Drawer)
+    DrawerSectionCard(icon = Icons.Default.GppGood, title = "Bet & Loss Limits") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Max Bet (0 = off)", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
+                    CompactNumericInput(
+                        value = maxBetText,
+                        onValueChange = { maxBetText = it },
+                        suffix = coin,
+                        testTag = "safety_max_bet_input",
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Global Stop Loss", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
+                    CompactNumericInput(
+                        value = stopLossText,
+                        onValueChange = { stopLossText = it },
+                        suffix = coin,
+                        testTag = "safety_stop_loss_input",
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Max Loss Streak Stop", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
+                    CompactNumericInput(
+                        value = maxStreakStopText,
+                        onValueChange = { maxStreakStopText = it.filter { c -> c.isDigit() } },
+                        suffix = "L",
+                        testTag = "safety_max_streak_stop_input",
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto / Script Delay", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
+                    CompactNumericInput(
+                        value = autoDelayMsText,
+                        onValueChange = { autoDelayMsText = it.filter { c -> c.isDigit() } },
+                        suffix = "ms",
+                        testTag = "safety_auto_delay_input",
+                    )
+                }
+            }
+
+            DrawerSwitchRow(
+                title = "Confirm High Bets",
+                subtitle = "Confirm manual bets >= 10% of balance",
+                checked = confirmHighBets,
+                onCheckedChange = { confirmHighBets = it },
+                testTag = "safety_confirm_high_bets_switch",
+            )
+
+            Button(
+                onClick = {
+                    onSaveBetSafetyLimits(
+                        maxBetText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                        stopLossText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                        maxStreakStopText.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                        confirmHighBets,
+                        autoDelayMsText.toLongOrNull()?.coerceIn(25L, 5000L) ?: 350L,
+                        settings.manualBetDelaySec,
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .testTag("safety_save_bet_limits_button"),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Text("Save Bet Limits", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    // 4. Global Auto-Pause Guards (Bankroll Floor, Trailing Stop, Daily/Weekly Budgets, Win-Goal Vault Lock)
     DrawerSectionCard(icon = Icons.Default.TrendingDown, title = "Global Auto-Pause Guards") {
         Text("Bankroll Floor / Protected Reserve ($coin)", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
         CompactNumericInput(
@@ -562,12 +793,12 @@ private fun SafetyTabContent(
                 Column {
                     Text(
                         text = "Day Net: ${Formatters.cryptoSigned8(settings.dailyNetProfit)}",
-                        style = MonoNumericStyle.copy(fontSize = 10.5.sp),
+                        style = MonoNumericStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
                         color = extra.profitSteady,
                     )
                     Text(
                         text = "Week Net: ${Formatters.cryptoSigned8(settings.weeklyNetProfit)}",
-                        style = MonoNumericStyle.copy(fontSize = 10.5.sp),
+                        style = MonoNumericStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
                         color = extra.profitSteady,
                     )
                 }
@@ -576,7 +807,7 @@ private fun SafetyTabContent(
                     modifier = Modifier.height(30.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
-                    Text("Reset Net", style = MaterialTheme.typography.labelSmall)
+                    Text("Reset Net", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                 }
             }
         }
@@ -615,12 +846,12 @@ private fun SafetyTabContent(
                 .testTag("guard_save_extended_button"),
             shape = RoundedCornerShape(8.dp),
         ) {
-            Text("Save Global Guards")
+            Text("Save Global Guards", fontWeight = FontWeight.Bold)
         }
     }
 
-    // 3. Play with 10% of Balance & Hide Slider/Chance
-    DrawerSectionCard(icon = Icons.Default.Security, title = "Bankroll & UI Protection") {
+    // 5. Play with 10% of Balance Protection
+    DrawerSectionCard(icon = Icons.Default.Security, title = "10% Bankroll Cap") {
         DrawerSwitchRow(
             title = "Play with 10% of Balance",
             subtitle = "Caps bets & play budget at 10% (90% protected)",
@@ -633,26 +864,16 @@ private fun SafetyTabContent(
             val tenPct = settings.balance * 0.10
             Text(
                 text = "Active 10% Cap: ${Formatters.crypto8(tenPct)} $coin",
-                style = MonoNumericStyle.copy(fontSize = 11.5.sp),
+                style = MonoNumericStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
                 color = extra.profitSteady,
             )
         }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        DrawerSwitchRow(
-            title = "Hide Slider & Chance %",
-            subtitle = "Hide dice slider and win chance controls",
-            checked = settings.hideSliderAndChance,
-            onCheckedChange = onToggleHideSliderChance,
-            testTag = "safety_hide_slider_switch",
-        )
     }
 
-    // 3b. Manual Bet Button Delay (Seconds)
+    // 6. Manual Bet Button Delay (Seconds)
     DrawerSectionCard(icon = Icons.Default.Timer, title = "Manual Bet Button Delay") {
         Text(
-            text = "Add a cool-off delay in seconds between Manual Bet clicks to prevent impulsive rapid tapping (0 = Off).",
+            text = "Cool-off delay in seconds between Manual Bet clicks to stop rapid tapping (0 = Off).",
             style = MaterialTheme.typography.bodySmall,
             color = extra.mutedText,
         )
@@ -695,12 +916,12 @@ private fun SafetyTabContent(
                     .height(40.dp)
                     .testTag("right_safety_manual_delay_save"),
             ) {
-                Text("Set")
+                Text("Set", fontWeight = FontWeight.Bold)
             }
         }
     }
 
-    // 4. Night Period Strictly Play Ban
+    // 7. Night Period Strictly Play Ban
     DrawerSectionCard(icon = Icons.Default.NightlightRound, title = "Night Period Strictly Ban") {
         DrawerSwitchRow(
             title = "Strict Night Play Ban",
@@ -743,11 +964,11 @@ private fun SafetyTabContent(
                 .testTag("safety_save_night_ban_button"),
             shape = RoundedCornerShape(8.dp),
         ) {
-            Text("Save Night Ban Timing")
+            Text("Save Night Ban Timing", fontWeight = FontWeight.Bold)
         }
     }
 
-    // 5. App Lock Setting (Biometric & PIN)
+    // 8. App Lock Setting (Biometric & PIN)
     DrawerSectionCard(icon = Icons.Default.Lock, title = "App Lock (Biometric & PIN)") {
         DrawerSwitchRow(
             title = "Enable App Lock",
@@ -792,7 +1013,7 @@ private fun SafetyTabContent(
                     .testTag("safety_save_lock_button"),
                 shape = RoundedCornerShape(8.dp),
             ) {
-                Text("Save Lock")
+                Text("Save Lock", fontWeight = FontWeight.Bold)
             }
 
             if (settings.appLockEnabled) {
@@ -809,7 +1030,7 @@ private fun SafetyTabContent(
                 ) {
                     Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Lock Now", style = MaterialTheme.typography.labelMedium)
+                    Text("Lock Now", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                 }
             }
         }

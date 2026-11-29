@@ -188,6 +188,7 @@ data class AppSettings(
     val showUsdValue: Boolean = true,
     val hideHistoryTab: Boolean = false,
     val hideScriptTab: Boolean = false,
+    val hiddenTabs: Set<String> = emptySet(),
     val hideSliderAndChance: Boolean = false,
     val selectedCoin: SupportedCoin = SupportedCoin.USDT,
     val balance: Double = 0.0,
@@ -211,6 +212,7 @@ data class AppSettings(
     val targetCooldownEnabled: Boolean = true,
     val below80CooldownEnabled: Boolean = true,
     val cooldownHours: Int = 6,
+    val cooldownMinutes: Int = 0,
     val cooldownUntilEpochMs: Long = 0L,
     val cooldownReason: String = "",
     val playWithTenPercentBalance: Boolean = false,
@@ -244,9 +246,30 @@ data class AppSettings(
     val telegramChatId: String = "",
     val activeBettingSystem: BettingSystemType = BettingSystemType.MARTINGALE,
     val backgroundRunEnabled: Boolean = true,
+    val alwaysKeepAliveBackground: Boolean = false,
     val keepScreenAwake: Boolean = true,
     val manualBetDelaySec: Double = 0.0,
-)
+    // Smart Offline Tools
+    val bigMultiplierSuggestionEnabled: Boolean = true,
+    val trackedMultipliersCsv: String = com.example.engine.BigMultiplierSuggestionState.DEFAULT_MULTIPLIERS_CSV,
+    val miniAiAgentEnabled: Boolean = true,
+) {
+    fun isTabHidden(tab: DiceTab): Boolean {
+        return hiddenTabs.contains(tab.id) ||
+            (tab == DiceTab.HISTORY && hideHistoryTab) ||
+            (tab == DiceTab.SCRIPT && hideScriptTab)
+    }
+
+    val totalCooldownMinutes: Int
+        get() = (cooldownHours.coerceIn(0, 72) * 60 + cooldownMinutes.coerceIn(0, 59)).coerceAtLeast(1)
+
+    val cooldownDurationLabel: String
+        get() = when {
+            cooldownHours > 0 && cooldownMinutes > 0 -> "${cooldownHours}h ${cooldownMinutes}m"
+            cooldownHours > 0 -> "${cooldownHours}h"
+            else -> "${cooldownMinutes.coerceAtLeast(1)}m"
+        }
+}
 
 @Entity(tableName = "bet_history")
 data class BetRecordEntity(
@@ -290,6 +313,7 @@ data class StrategyEntity(
     val maxConsecutiveLossesStop: Int = 0,
     val targetBetsCount: Int = 0,
     val betsPerSecond: Float = 8f,
+    val conditionsJson: String = "",
 )
 
 @Entity(tableName = "saved_scripts")

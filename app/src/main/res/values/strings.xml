@@ -16,7 +16,8 @@
     <string name="drawer_hide_history">Hide History Tab</string>
     <string name="drawer_hide_script">Hide Script Tab</string>
     <string name="drawer_dark_mode">Dark Mode</string>
-    <string name="drawer_footer_credit">App build by @manishkray with love.</string>
+    <string name="drawer_footer_credit">App built by @ManishKRay with ❤️</string>
+    <string name="drawer_stake_url">stake.ac/?c=48b5c97a86</string>
     <string name="drawer_github_url">https://github.com/ManishKRay</string>
     <string name="drawer_instagram_url">https://instagram.com/imanishkray</string>
     <string name="drawer_facebook_url">https://facebook.com/imanishkray</string>

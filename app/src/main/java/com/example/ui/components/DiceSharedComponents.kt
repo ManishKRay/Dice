@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -48,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -200,7 +202,7 @@ fun BalanceAndSeedLine(
 }
 
 /**
- * SECOND LINE: Last rolled number outcomes up to 20 in green and grey numbered pills.
+ * SECOND LINE: Last rolled number outcomes up to 100 flowing right-to-left with auto-scroll.
  */
 @Composable
 fun RecentRollsLine(
@@ -208,28 +210,39 @@ fun RecentRollsLine(
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
+    val listState = rememberLazyListState()
+    val visibleRolls = remember(rolls) { rolls.take(100) }
+
+    LaunchedEffect(visibleRolls.firstOrNull()?.id) {
+        if (visibleRolls.isNotEmpty()) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        if (rolls.isEmpty()) {
+        if (visibleRolls.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(38.dp)
                     .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart,
+                contentAlignment = Alignment.CenterEnd,
             ) {
                 Text(
-                    text = "Recent rolls (up to 20) will appear here",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Recent roll",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                     color = extra.mutedText,
                 )
             }
         } else {
             LazyRow(
+                state = listState,
+                reverseLayout = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(38.dp)
@@ -238,7 +251,7 @@ fun RecentRollsLine(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(items = rolls.take(20), key = { it.id }) { roll ->
+                items(items = visibleRolls, key = { it.id }) { roll ->
                     val bg = if (roll.isWin) extra.winGreen else extra.lossGreyPill
                     val fg = if (roll.isWin) extra.onWinGreen else extra.onLossGreyPill
                     Box(
@@ -407,7 +420,7 @@ fun StreakStatsLine(
 }
 
 /**
- * FOURTH LINE: Using % of balance for betting + Target Profit with progress bar.
+ * FOURTH LINE: Using % of balance for betting + Target Profit with progress bar and Minimize button.
  */
 @Composable
 fun BalancePercentAndTargetLine(
@@ -422,6 +435,7 @@ fun BalancePercentAndTargetLine(
     val extra = LocalDiceBotColors.current
     val targetVal = targetProfitText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val progress = if (targetVal > 0.0) (currentProfit / targetVal).toFloat().coerceIn(0f, 1f) else 0f
+    var isMinimized by rememberSaveable { mutableStateOf(false) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -432,96 +446,166 @@ fun BalancePercentAndTargetLine(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = if (isMinimized) 6.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // Compact header bar with Minimize / Expand button
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { isMinimized = !isMinimized },
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Bet % of balance
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
                     Text(
-                        text = "Bet % of Balance",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = extra.mutedText,
+                        text = "Bet % & Target",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
                     )
-                    Spacer(Modifier.height(3.dp))
-                    CompactNumericInput(
-                        value = betPercentText,
-                        onValueChange = onPercentChange,
-                        suffix = "%",
-                        testTag = "bet_percent_input",
-                    )
+                    if (isMinimized) {
+                        Spacer(Modifier.width(6.dp))
+                        val pctLabel = "${betPercentText.ifBlank { "0" }}%"
+                        val targetSummary = if (targetVal > 0.0) {
+                            " • Target ${targetProfitText} $coinSymbol (${(progress * 100).roundToInt()}%)"
+                        } else {
+                            " • No Target"
+                        }
+                        Text(
+                            text = pctLabel + targetSummary,
+                            style = MonoNumericStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = extra.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
-                // Target Profit
-                Column(modifier = Modifier.weight(1.25f)) {
+                Surface(
+                    onClick = { isMinimized = !isMinimized },
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.testTag("balance_percent_minimize_button"),
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = stringResource(R.string.label_target_profit),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = extra.mutedText,
+                            text = if (isMinimized) "Expand" else "Minimize",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
-                        if (targetVal > 0.0) {
-                            Text(
-                                text = "${(progress * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = extra.profitSteady,
-                            )
-                        }
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            imageVector = if (isMinimized) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                            contentDescription = if (isMinimized) "Expand Bet % and Target" else "Minimize Bet % and Target",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(15.dp),
+                        )
                     }
-                    Spacer(Modifier.height(3.dp))
-                    CompactNumericInput(
-                        value = targetProfitText,
-                        onValueChange = onTargetProfitChange,
-                        suffix = coinSymbol,
-                        testTag = "target_profit_input",
-                    )
                 }
             }
 
-            // Quick balance percentage chips
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                listOf("0.5", "1", "2", "5", "10").forEach { pct ->
-                    val selected = betPercentText == pct
-                    Surface(
-                        onClick = { onPercentChange(pct) },
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(26.dp),
+            AnimatedVisibility(visible = !isMinimized) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        // Bet % of balance
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "$pct%",
+                                text = "Bet % of Balance",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                color = extra.mutedText,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            CompactNumericInput(
+                                value = betPercentText,
+                                onValueChange = onPercentChange,
+                                suffix = "%",
+                                testTag = "bet_percent_input",
+                            )
+                        }
+
+                        // Target Profit
+                        Column(modifier = Modifier.weight(1.25f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.label_target_profit),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = extra.mutedText,
+                                )
+                                if (targetVal > 0.0) {
+                                    Text(
+                                        text = "${(progress * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = extra.profitSteady,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            CompactNumericInput(
+                                value = targetProfitText,
+                                onValueChange = onTargetProfitChange,
+                                suffix = coinSymbol,
+                                testTag = "target_profit_input",
                             )
                         }
                     }
-                }
-            }
 
-            if (targetVal > 0.0) {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = extra.profitSteady,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                )
+                    // Quick balance percentage chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf("0.5", "1", "2", "5", "10").forEach { pct ->
+                            val selected = betPercentText == pct
+                            Surface(
+                                onClick = { onPercentChange(pct) },
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(26.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (targetVal > 0.0) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = extra.profitSteady,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1026,7 +1110,7 @@ fun LiveProfitGraphAndStatsCard(
                         )
                         Text(
                             text = "${Formatters.crypto8(stats.profit)} $coinSymbol",
-                            style = MonoNumericStyle.copy(fontSize = 12.5.sp),
+                            style = MonoNumericStyle.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
                             color = extra.profitSteady, // Always steady non-red color!
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

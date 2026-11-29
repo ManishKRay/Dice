@@ -41,6 +41,7 @@ object BackgroundRunCoordinator {
 class DiceBotForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,7 +68,7 @@ class DiceBotForegroundService : Service() {
         val wins = intent?.getIntExtra(EXTRA_WINS, 0) ?: 0
         val losses = intent?.getIntExtra(EXTRA_LOSSES, 0) ?: 0
 
-        acquireCpuWakeLockSafely()
+        acquireCpuAndWifiLocksSafely()
 
         val notification = buildNotification(
             modeLabel = modeLabel,
@@ -88,7 +89,7 @@ class DiceBotForegroundService : Service() {
             // Gracefully handle OEM restrictions on API 34+ without crashing the app
         }
 
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun buildNotification(
@@ -119,7 +120,7 @@ class DiceBotForegroundService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("DiceBot • $modeLabel Running")
+            .setContentTitle("DiceBot • $modeLabel Running (Screen-Off Active)")
             .setContentText(bodyLine)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigLine))
             .setOngoing(true)
@@ -150,32 +151,61 @@ class DiceBotForegroundService : Service() {
         }
     }
 
-    private fun acquireCpuWakeLockSafely() {
+    private fun acquireCpuAndWifiLocksSafely() {
         try {
-            val current = wakeLock
-            if (current != null && current.isHeld) return
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DiceBot::ScreenOffRunnerLock")
-            lock.setReferenceCounted(false)
-            // Bounded 6-hour safety timeout so WakeLock can never leak indefinitely
-            lock.acquire(6 * 60 * 60 * 1000L)
-            wakeLock = lock
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                val current = wakeLock
+                if (current == null || !current.isHeld) {
+                    val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DiceBot::ScreenOffRunnerLock")
+                    lock.setReferenceCounted(false)
+                    lock.acquire(12 * 60 * 60 * 1000L)
+                    wakeLock = lock
+                }
+            }
         } catch (_: Exception) {
             // Safe fallback if WakeLock unavailable
         }
+
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            if (wm != null) {
+                val currentWifi = wifiLock
+                if (currentWifi == null || !currentWifi.isHeld) {
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    val wLock = wm.createWifiLock(mode, "DiceBot::ScreenOffWifiLock")
+                    wLock.setReferenceCounted(false)
+                    wLock.acquire()
+                    wifiLock = wLock
+                }
+            }
+        } catch (_: Exception) {
+            // Safe fallback if WifiLock unavailable
+        }
     }
 
-    private fun releaseCpuWakeLockSafely() {
+    private fun releaseCpuAndWifiLocksSafely() {
         try {
             wakeLock?.let { if (it.isHeld) it.release() }
             wakeLock = null
         } catch (_: Exception) {
             wakeLock = null
         }
+        try {
+            wifiLock?.let { if (it.isHeld) it.release() }
+            wifiLock = null
+        } catch (_: Exception) {
+            wifiLock = null
+        }
     }
 
     private fun stopServiceCleanly() {
-        releaseCpuWakeLockSafely()
+        releaseCpuAndWifiLocksSafely()
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
@@ -185,7 +215,7 @@ class DiceBotForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        releaseCpuWakeLockSafely()
+        releaseCpuAndWifiLocksSafely()
         super.onDestroy()
     }
 

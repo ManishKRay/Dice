@@ -28,13 +28,22 @@ import com.example.data.SupportedCoin
 import com.example.data.ZigZagRules
 import com.example.engine.AutomationRuleCounters
 import com.example.engine.AutomationRuleEvaluator
+import com.example.engine.BigMultiplierTracker
+import com.example.engine.ConditionExecutionRuntime
 import com.example.engine.DiceScriptEngine
+import com.example.engine.MultiplierDroughtItem
+import com.example.engine.OfflineMiniAiAgent
 import com.example.engine.PlayBlockStatus
 import com.example.engine.ProvablyFairEngine
 import com.example.engine.SafetyGuardEngine
 import com.example.engine.ScriptExecutionState
+import com.example.engine.StrategyConditionEngine
 import com.example.service.BackgroundRunCoordinator
 import com.example.service.DiceBotForegroundService
+import com.example.service.FloatingHudOverlayBridge
+import com.example.service.FloatingHudOverlayService
+import com.example.service.HudOverlayAction
+import com.example.service.HudOverlaySnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,6 +95,8 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     private var ruleCounters = AutomationRuleCounters()
     private var eventCounter = 0L
     private var lastServiceUpdateMs = 0L
+    private var lastLiveBetSyncMs = 0L
+    private var isSyncingSiteNow = false
     private var initialSiteSyncAttempted = false
 
     init {
@@ -94,13 +105,64 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         refreshExchangeRates()
         observeSettingsAndSafety()
         startSafetyGuardTicker()
+        startAutoRefreshLoop()
         observeBackgroundStopRequests()
+        observeFloatingHudActions()
     }
 
     private fun observeBackgroundStopRequests() {
         viewModelScope.launch {
             BackgroundRunCoordinator.stopRequests.collect { reason ->
                 stopAllRunners(reason, emitStopAlert = false)
+            }
+        }
+    }
+
+    private fun observeFloatingHudActions() {
+        viewModelScope.launch {
+            FloatingHudOverlayBridge.actions.collect { action ->
+                when (action) {
+                    HudOverlayAction.QuickBetOrStop -> {
+                        val ui = _uiState.value
+                        if (ui.auto.isRunning || ui.bot.isRunning || ui.script.isRunning) {
+                            stopAllRunners("Stopped from Floating Mini-HUD")
+                        } else {
+                            placeManualBet()
+                        }
+                    }
+                    HudOverlayAction.CloseHud -> {
+                        val cfg = settings.value
+                        settingsStore.updateFeedbackAndHud(
+                            tiltWarnLosses = cfg.tiltWarnLosses,
+                            hapticEnabled = cfg.hapticFeedbackEnabled,
+                            audibleAlert = cfg.audibleAlertOnStop,
+                            floatingHudEnabled = false,
+                            floatingHudOpacity = cfg.floatingHudOpacity,
+                            floatingHudMinimized = cfg.floatingHudMinimized,
+                        )
+                        FloatingHudOverlayService.stop(getApplication())
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startAutoRefreshLoop() {
+        viewModelScope.launch {
+            var rateTicks = 0
+            while (isActive) {
+                delay(10_000L)
+                rateTicks++
+                val cfg = settings.value
+                val now = System.currentTimeMillis()
+                // Auto-refresh live Stake/site balance & seed state every 10s (skip if a bet just synced within 4s)
+                if (cfg.siteAccessToken.isNotBlank() && !isPlacingManualBet && !isSyncingSiteNow && (now - lastLiveBetSyncMs) >= 4_000L) {
+                    syncLiveSiteBalance(silent = true)
+                }
+                // Auto-refresh INR/USD crypto rates every 60s
+                if (rateTicks % 6 == 0) {
+                    rateRepository.fetchLiveRates().onSuccess { _rates.value = it }
+                }
             }
         }
     }
@@ -125,19 +187,31 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                     (appSettings.pinHash.isNotEmpty() || appSettings.biometricLockEnabled)
 
                 val tab = currentUi.selectedTab
-                val safeTab = if ((tab == DiceTab.HISTORY && appSettings.hideHistoryTab) ||
-                    (tab == DiceTab.SCRIPT && appSettings.hideScriptTab)
-                ) {
-                    DiceTab.MANUAL
+                val safeTab = if (appSettings.isTabHidden(tab)) {
+                    DiceTab.entries.firstOrNull { !appSettings.isTabHidden(it) } ?: DiceTab.MANUAL
                 } else {
                     tab
                 }
 
                 val block = evaluateBlockFor(appSettings)
+                val parsedMultipliers = BigMultiplierTracker.parseMultiplierList(appSettings.trackedMultipliersCsv)
+                val updatedBigMult = if (parsedMultipliers != currentUi.bigMultiplierState.trackedMultipliers) {
+                    BigMultiplierTracker.updateTrackedMultipliers(
+                        current = currentUi.bigMultiplierState,
+                        newMultipliers = parsedMultipliers,
+                        houseEdgePercent = appSettings.houseEdgePercent,
+                    )
+                } else {
+                    currentUi.bigMultiplierState
+                }
+
+                val updatedAi = computeMiniAiAdvice(appSettings, currentUi.copy(selectedTab = safeTab, playBlockStatus = block))
                 _uiState.update { state ->
                     state.copy(
                         selectedTab = safeTab,
                         playBlockStatus = block,
+                        bigMultiplierState = updatedBigMult,
+                        miniAiAdvice = updatedAi,
                         isAppLocked = if (!state.lockInitialized) shouldLockOnStart else state.isAppLocked,
                         lockInitialized = true,
                     )
@@ -149,6 +223,10 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                     initialSiteSyncAttempted = true
                     syncLiveSiteBalance(silent = true)
                 }
+                syncFloatingHudService(appSettings)
+                if (appSettings.alwaysKeepAliveBackground && appSettings.backgroundRunEnabled) {
+                    syncForegroundServiceForActiveRun(force = true)
+                }
             }
         }
     }
@@ -158,7 +236,11 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             while (isActive) {
                 val cfg = settings.value
                 val block = evaluateBlockFor(cfg)
-                _uiState.update { it.copy(playBlockStatus = block) }
+                _uiState.update { state ->
+                    val nextState = state.copy(playBlockStatus = block)
+                    nextState.copy(miniAiAdvice = computeMiniAiAdvice(cfg, nextState))
+                }
+                pushFloatingHudSnapshot(cfg)
                 if (block.isBlocked) {
                     val ui = _uiState.value
                     if (ui.auto.isRunning || ui.bot.isRunning || ui.script.isRunning) {
@@ -168,6 +250,87 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                 delay(1000L)
             }
         }
+    }
+
+    private fun computeMiniAiAdvice(cfg: AppSettings, ui: DiceBotUiState): com.example.engine.MiniAiAgentAdvice {
+        val activeMode = when (ui.selectedTab) {
+            DiceTab.AUTO -> BetMode.AUTO
+            DiceTab.BOT -> BetMode.BOT
+            DiceTab.SCRIPT -> BetMode.SCRIPT
+            else -> BetMode.MANUAL
+        }
+        val stats = ui.statsFor(activeMode)
+        val currentBet = when (activeMode) {
+            BetMode.MANUAL -> ui.manual.betAmount
+            BetMode.AUTO -> if (ui.auto.isRunning) ui.auto.currentBetAmount else ui.auto.baseBetAmount
+            BetMode.BOT -> if (ui.bot.isRunning) ui.bot.currentBetAmount else (ui.bot.baseBetText.toDoubleOrNull() ?: 0.0)
+            BetMode.SCRIPT -> ui.script.currentBet
+        }
+        val activeChance = when (activeMode) {
+            BetMode.MANUAL -> ui.manual.winChance
+            BetMode.AUTO -> ui.auto.winChance
+            BetMode.BOT -> ui.bot.winChance
+            BetMode.SCRIPT -> ui.script.currentChance
+        }
+        return OfflineMiniAiAgent.evaluate(
+            balance = cfg.balance,
+            referenceBalance = cfg.referenceBalance,
+            sessionProfit = stats.profit,
+            peakSessionProfit = stats.peakProfit,
+            currentBet = currentBet,
+            winChance = activeChance,
+            wins = stats.wins,
+            losses = stats.losses,
+            currentLossStreak = stats.greyStreak,
+            lossStreakSuggestThreshold = cfg.tiltWarnLosses,
+            playBlockStatus = ui.playBlockStatus,
+            coinSymbol = cfg.selectedCoin.symbol,
+        )
+    }
+
+    fun syncFloatingHudService(cfg: AppSettings = settings.value) {
+        pushFloatingHudSnapshot(cfg)
+        val app = getApplication<Application>()
+        if (cfg.floatingHudEnabled && FloatingHudOverlayService.canDrawOverlays(app)) {
+            FloatingHudOverlayService.start(app)
+        } else if (!cfg.floatingHudEnabled && FloatingHudOverlayBridge.isOverlayRunning.value) {
+            FloatingHudOverlayService.stop(app)
+        }
+    }
+
+    private fun pushFloatingHudSnapshot(cfg: AppSettings = settings.value) {
+        val ui = _uiState.value
+        val activeMode = when {
+            ui.auto.isRunning -> BetMode.AUTO
+            ui.bot.isRunning -> BetMode.BOT
+            ui.script.isRunning -> BetMode.SCRIPT
+            ui.selectedTab == DiceTab.AUTO -> BetMode.AUTO
+            ui.selectedTab == DiceTab.BOT -> BetMode.BOT
+            ui.selectedTab == DiceTab.SCRIPT -> BetMode.SCRIPT
+            else -> BetMode.MANUAL
+        }
+        val stats = ui.statsFor(activeMode)
+        val streakText = when {
+            stats.greenStreak > 0 -> "+${stats.greenStreak}W"
+            stats.greyStreak > 0 -> "-${stats.greyStreak}L"
+            else -> "0"
+        }
+        FloatingHudOverlayBridge.updateSnapshot(
+            HudOverlaySnapshot(
+                balance = cfg.balance,
+                coinSymbol = cfg.selectedCoin.symbol,
+                profit = stats.profit,
+                wins = stats.wins,
+                losses = stats.losses,
+                streakText = streakText,
+                lastRollText = stats.lastRoll?.let { Formatters.roll2(it) } ?: "--",
+                lastRollWin = stats.lastRollWin,
+                anyRunning = ui.auto.isRunning || ui.bot.isRunning || ui.script.isRunning,
+                isPlayBlocked = ui.playBlockStatus.isBlocked,
+                opacity = cfg.floatingHudOpacity,
+                startMinimized = cfg.floatingHudMinimized,
+            ),
+        )
     }
 
     private fun evaluateBlockFor(cfg: AppSettings): PlayBlockStatus {
@@ -218,15 +381,88 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setHideHistoryTab(hidden: Boolean) {
-        viewModelScope.launch { settingsStore.setHideHistoryTab(hidden) }
+        setTabHidden(DiceTab.HISTORY, hidden)
     }
 
     fun setHideScriptTab(hidden: Boolean) {
-        viewModelScope.launch { settingsStore.setHideScriptTab(hidden) }
+        setTabHidden(DiceTab.SCRIPT, hidden)
+    }
+
+    fun setTabHidden(tab: DiceTab, hidden: Boolean) {
+        viewModelScope.launch {
+            val currentHiddenCount = DiceTab.entries.count { settings.value.isTabHidden(it) }
+            if (hidden && !settings.value.isTabHidden(tab) && currentHiddenCount >= DiceTab.entries.size - 1) {
+                postStatus("At least 1 navigation tab must remain visible")
+                return@launch
+            }
+            settingsStore.setTabHidden(tab, hidden)
+        }
     }
 
     fun setHideSliderAndChance(hidden: Boolean) {
         viewModelScope.launch { settingsStore.setHideSliderAndChance(hidden) }
+    }
+
+    fun setBigMultiplierSuggestionEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setBigMultiplierSuggestionEnabled(enabled) }
+    }
+
+    fun updateTrackedMultipliers(csv: String) {
+        val parsed = BigMultiplierTracker.parseMultiplierList(csv)
+        val normalized = BigMultiplierTracker.formatMultiplierList(parsed)
+        viewModelScope.launch { settingsStore.setTrackedMultipliersCsv(normalized) }
+        _uiState.update { state ->
+            state.copy(
+                bigMultiplierState = BigMultiplierTracker.updateTrackedMultipliers(
+                    current = state.bigMultiplierState,
+                    newMultipliers = parsed,
+                    houseEdgePercent = settings.value.houseEdgePercent,
+                ),
+            )
+        }
+        postStatus("Tracking ${parsed.size} multipliers (5x–9900x)")
+    }
+
+    fun resetBigMultiplierDroughts() {
+        val parsed = BigMultiplierTracker.parseMultiplierList(settings.value.trackedMultipliersCsv)
+        _uiState.update { state ->
+            state.copy(
+                bigMultiplierState = BigMultiplierTracker.createInitial(
+                    multipliers = parsed,
+                    houseEdgePercent = settings.value.houseEdgePercent,
+                ),
+            )
+        }
+        postStatus("Drought gap tracker reset")
+    }
+
+    fun applyBigMultiplierSuggestion(item: MultiplierDroughtItem) {
+        val tab = _uiState.value.selectedTab
+        when (tab) {
+            DiceTab.AUTO -> _uiState.update {
+                it.copy(auto = it.auto.copy(winChance = item.winChance, isRollOver = item.bestIsOver))
+            }
+            DiceTab.BOT -> _uiState.update {
+                it.copy(bot = it.bot.copy(winChance = item.winChance, isRollOver = item.bestIsOver))
+            }
+            else -> _uiState.update {
+                it.copy(manual = it.manual.copy(winChance = item.winChance, isRollOver = item.bestIsOver))
+            }
+        }
+        val multLabel = BigMultiplierTracker.formatMultiplierLabel(item.multiplier)
+        postStatus("Applied ${multLabel}x • ${item.suggestedSideLabel} (${Formatters.roll2(item.winChance)}%)")
+    }
+
+    fun setMiniAiAgentEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setMiniAiAgentEnabled(enabled) }
+    }
+
+    fun setLossStreakSuggestion(count: Int) {
+        val safe = count.coerceIn(0, 50)
+        viewModelScope.launch {
+            settingsStore.setTiltWarnLosses(safe)
+            postStatus(if (safe > 0) "Loss streak suggestion set to ${safe}L" else "Loss streak suggestion turned off")
+        }
     }
 
     fun selectCoin(coin: SupportedCoin) {
@@ -349,20 +585,27 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             if (!silent) postStatus("Connect your Stake / mirror API token first to sync original balance")
             return
         }
+        if (isSyncingSiteNow) return
+        isSyncingSiteNow = true
         viewModelScope.launch {
-            _uiState.update { it.copy(isConnectingSite = true) }
-            val result = siteApiRepository.testSiteConnection(
-                platform = cfg.sitePlatform,
-                rawDomain = cfg.siteDomain,
-                accessToken = cfg.siteAccessToken,
-            )
-            applySyncedSiteBalances(result)
-            _uiState.update {
-                it.copy(
-                    isConnectingSite = false,
-                    siteConnection = result,
-                    statusMessage = if (silent && !result.isConnected) it.statusMessage else result.message,
+            try {
+                if (!silent) _uiState.update { it.copy(isConnectingSite = true) }
+                val result = siteApiRepository.testSiteConnection(
+                    platform = cfg.sitePlatform,
+                    rawDomain = cfg.siteDomain,
+                    accessToken = cfg.siteAccessToken,
                 )
+                applySyncedSiteBalances(result)
+                _uiState.update {
+                    it.copy(
+                        isConnectingSite = false,
+                        siteConnection = result,
+                        lastAutoSyncEpochMs = if (result.isConnected) System.currentTimeMillis() else it.lastAutoSyncEpochMs,
+                        statusMessage = if (silent) it.statusMessage else result.message,
+                    )
+                }
+            } finally {
+                isSyncingSiteNow = false
             }
         }
     }
@@ -490,16 +733,27 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setCooldownHours(hours: Int) {
-        val safe = hours.coerceIn(1, 72)
+        setCooldownDuration(hours, 0)
+    }
+
+    fun setCooldownDuration(hours: Int, minutes: Int) {
+        val safeH = hours.coerceIn(0, 72)
+        var safeM = minutes.coerceIn(0, 59)
+        if (safeH == 0 && safeM == 0) safeM = 1
         viewModelScope.launch {
-            settingsStore.setCooldownHours(safe)
-            postStatus("Cooldown duration set to ${safe}h")
+            settingsStore.setCooldownDuration(safeH, safeM)
+            val label = when {
+                safeH > 0 && safeM > 0 -> "${safeH}h ${safeM}m"
+                safeH > 0 -> "${safeH}h"
+                else -> "${safeM}m"
+            }
+            postStatus("Cooldown duration set to $label")
         }
     }
 
     fun takeBreakNow() {
-        val hrs = settings.value.cooldownHours
-        triggerCooldown(hrs, "Manual ${hrs}h break activated")
+        val cfg = settings.value
+        triggerCooldown(cfg.cooldownHours, cfg.cooldownMinutes, "Manual ${cfg.cooldownDurationLabel} break activated")
     }
 
     fun setPlayWithTenPercent(enabled: Boolean) {
@@ -557,6 +811,15 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         floatingHudOpacity: Float,
         floatingHudMinimized: Boolean,
     ) {
+        val nextCfg = settings.value.copy(
+            tiltWarnLosses = tiltWarnLosses,
+            hapticFeedbackEnabled = hapticEnabled,
+            audibleAlertOnStop = audibleAlert,
+            floatingHudEnabled = floatingHudEnabled,
+            floatingHudOpacity = floatingHudOpacity,
+            floatingHudMinimized = floatingHudMinimized,
+        )
+        syncFloatingHudService(nextCfg)
         viewModelScope.launch {
             settingsStore.updateFeedbackAndHud(
                 tiltWarnLosses = tiltWarnLosses,
@@ -569,16 +832,29 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun updateBackgroundRunConfig(backgroundRunEnabled: Boolean, keepScreenAwake: Boolean) {
+    fun updateBackgroundRunConfig(
+        backgroundRunEnabled: Boolean,
+        keepScreenAwake: Boolean,
+        alwaysKeepAliveBackground: Boolean = settings.value.alwaysKeepAliveBackground,
+    ) {
         viewModelScope.launch {
-            settingsStore.updateBackgroundRunConfig(backgroundRunEnabled, keepScreenAwake)
+            settingsStore.updateBackgroundRunConfig(
+                backgroundRunEnabled = backgroundRunEnabled,
+                keepScreenAwake = keepScreenAwake,
+                alwaysKeepAliveBackground = alwaysKeepAliveBackground,
+            )
             if (!backgroundRunEnabled) {
                 DiceBotForegroundService.stop(getApplication())
             } else {
                 syncForegroundServiceForActiveRun(force = true)
             }
             postStatus(
-                if (backgroundRunEnabled) "Screen-Off Foreground Runner enabled" else "Screen-Off Foreground Runner disabled",
+                if (backgroundRunEnabled) {
+                    if (alwaysKeepAliveBackground) "Screen-Off Always-On Keep-Alive enabled"
+                    else "Screen-Off Foreground Runner enabled"
+                } else {
+                    "Screen-Off Foreground Runner disabled"
+                },
             )
         }
     }
@@ -646,45 +922,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(isAppLocked = false) }
     }
 
-    // --- 10,000-Roll Pre-Play Stress Test (Screenshot 3) ---
-
-    fun runStressTest10000() {
-        if (_uiState.value.isRunningStressTest) return
-        val cfg = settings.value
-        val bot = _uiState.value.bot
-        val recovery = _uiState.value.advancedRecovery
-        val baseBet = bot.baseBetText.toDoubleOrNull()?.coerceAtLeast(0.00000001) ?: 0.01
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isRunningStressTest = true) }
-            val result = withContext(Dispatchers.Default) {
-                ProvablyFairEngine.runStressTest(
-                    rolls = 10_000,
-                    startingBalance = cfg.balance.coerceAtLeast(1.0),
-                    baseBet = baseBet,
-                    winChance = bot.winChance,
-                    isRollOver = bot.isRollOver,
-                    houseEdgePercent = cfg.houseEdgePercent,
-                    onWinReset = bot.onWinReset,
-                    onWinIncreasePercent = bot.onWinIncreaseText.toDoubleOrNull() ?: 0.0,
-                    onLossReset = bot.onLossReset,
-                    onLossIncreasePercent = bot.onLossIncreaseText.toDoubleOrNull() ?: 100.0,
-                    maxProgressionLosses = if (recovery.insuranceCapEnabled) recovery.maxProgressionLosses else 0,
-                )
-            }
-            _uiState.update {
-                it.copy(
-                    isRunningStressTest = false,
-                    stressTestResult = result,
-                    statusMessage = if (result.busted) {
-                        "Stress test busted at roll #${result.bustedAtRoll}"
-                    } else {
-                        "10,000-roll stress test survived (worst streak ${result.worstLossStreak}L)"
-                    },
-                )
-            }
-        }
-    }
+    // --- Config Backup JSON Export/Import ---
 
     fun exportConfigJson(): String {
         val ui = _uiState.value
@@ -993,6 +1231,14 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             val targetProfit = auto.targetProfit
             val onWinInc = auto.onWinIncreaseText.toDoubleOrNull() ?: 0.0
             val onLossInc = auto.onLossIncreaseText.toDoubleOrNull() ?: 0.0
+            val conditionRuntime = ConditionExecutionRuntime(
+                baseBet = baseBet,
+                baseWinChance = auto.winChance,
+                currentBet = baseBet,
+                currentWinChance = auto.winChance,
+                isRollOver = auto.isRollOver,
+                balance = settings.value.balance,
+            )
 
             try {
                 while (isActive) {
@@ -1006,21 +1252,49 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                         break
                     }
 
-                    val outcome = executeSingleBet(BetMode.AUTO, currentBet, liveAuto.winChance, liveAuto.isRollOver) ?: break
+                    val outcome = executeSingleBet(BetMode.AUTO, currentBet, liveAuto.winChance, liveAuto.isRollOver, retryOnTransientNetworkError = true) ?: break
                     betsDone++
                     runProfit += outcome.profit
 
-                    currentBet = if (liveAuto.advancedEnabled) {
-                        if (outcome.isWin) {
-                            if (liveAuto.onWinReset) baseBet else currentBet * (1.0 + onWinInc / 100.0)
-                        } else {
-                            if (liveAuto.onLossReset) baseBet else currentBet * (1.0 + onLossInc / 100.0)
+                    if (liveAuto.advancedEnabled && liveAuto.activeConditionBlocks.isNotEmpty()) {
+                        conditionRuntime.currentBet = currentBet
+                        conditionRuntime.currentWinChance = liveAuto.winChance
+                        conditionRuntime.isRollOver = liveAuto.isRollOver
+                        StrategyConditionEngine.evaluateTopDown(
+                            blocks = liveAuto.activeConditionBlocks,
+                            runtime = conditionRuntime,
+                            lastBetWasWin = outcome.isWin,
+                            betProfit = outcome.profit,
+                            balanceAfter = outcome.balanceAfter,
+                        )
+                        currentBet = conditionRuntime.currentBet.coerceAtLeast(0.00000001)
+                        _uiState.update {
+                            it.copy(
+                                auto = it.auto.copy(
+                                    betsPlacedInRun = betsDone,
+                                    currentBetAmount = currentBet,
+                                    winChance = conditionRuntime.currentWinChance,
+                                    isRollOver = conditionRuntime.isRollOver,
+                                ),
+                            )
+                        }
+                        if (conditionRuntime.shouldStop) {
+                            stopAllRunners(conditionRuntime.stopReason ?: "Stopped by strategy condition", emitStopAlert = true)
+                            break
                         }
                     } else {
-                        baseBet
-                    }.coerceAtLeast(0.00000001)
+                        currentBet = if (liveAuto.advancedEnabled) {
+                            if (outcome.isWin) {
+                                if (liveAuto.onWinReset) baseBet else currentBet * (1.0 + onWinInc / 100.0)
+                            } else {
+                                if (liveAuto.onLossReset) baseBet else currentBet * (1.0 + onLossInc / 100.0)
+                            }
+                        } else {
+                            baseBet
+                        }.coerceAtLeast(0.00000001)
 
-                    _uiState.update { it.copy(auto = it.auto.copy(betsPlacedInRun = betsDone, currentBetAmount = currentBet)) }
+                        _uiState.update { it.copy(auto = it.auto.copy(betsPlacedInRun = betsDone, currentBetAmount = currentBet)) }
+                    }
 
                     val modeStats = _uiState.value.statsFor(BetMode.AUTO)
                     val stopReason = checkPostRunStops(
@@ -1045,7 +1319,9 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                 // Clean cancellation
             } finally {
                 _uiState.update { it.copy(auto = it.auto.copy(isRunning = false)) }
-                DiceBotForegroundService.stop(getApplication())
+                if (!settings.value.alwaysKeepAliveBackground) {
+                    DiceBotForegroundService.stop(getApplication())
+                }
             }
         }
     }
@@ -1101,6 +1377,14 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             val switchStreak = bot.switchOnLossStreakText.toIntOrNull()?.coerceAtLeast(0) ?: 0
             val stopProfit = bot.stopOnProfitText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
             val stopLoss = bot.stopOnLossText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val conditionRuntime = ConditionExecutionRuntime(
+                baseBet = baseBet,
+                baseWinChance = bot.winChance,
+                currentBet = baseBet,
+                currentWinChance = bot.winChance,
+                isRollOver = bot.isRollOver,
+                balance = settings.value.balance,
+            )
 
             try {
                 while (isActive) {
@@ -1131,39 +1415,67 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                         break
                     }
 
-                    val outcome = executeSingleBet(BetMode.BOT, betToPlace, activeChance, liveBot.isRollOver) ?: break
+                    val outcome = executeSingleBet(BetMode.BOT, betToPlace, activeChance, liveBot.isRollOver, retryOnTransientNetworkError = true) ?: break
                     runProfit += outcome.profit
 
-                    if (outcome.isWin) {
-                        lossCounterForFlip = 0
-                        progressionLosses = 0
-                        currentBet = if (liveBot.onWinReset) baseBet else currentBet * (1.0 + onWinInc / 100.0)
-                        if (recovery.chanceShiftingEnabled && liveBot.winChance != baseChance) {
-                            _uiState.update { s -> s.copy(bot = s.bot.copy(winChance = baseChance)) }
+                    if (liveBot.activeConditionBlocks.isNotEmpty()) {
+                        conditionRuntime.currentBet = currentBet
+                        conditionRuntime.currentWinChance = liveBot.winChance
+                        conditionRuntime.isRollOver = liveBot.isRollOver
+                        val condLogs = StrategyConditionEngine.evaluateTopDown(
+                            blocks = liveBot.activeConditionBlocks,
+                            runtime = conditionRuntime,
+                            lastBetWasWin = outcome.isWin,
+                            betProfit = outcome.profit,
+                            balanceAfter = outcome.balanceAfter,
+                        )
+                        condLogs.forEach { appendBotLog(it) }
+                        currentBet = conditionRuntime.currentBet.coerceAtLeast(0.00000001)
+                        _uiState.update {
+                            it.copy(
+                                bot = it.bot.copy(
+                                    currentBetAmount = currentBet,
+                                    winChance = conditionRuntime.currentWinChance,
+                                    isRollOver = conditionRuntime.isRollOver,
+                                ),
+                            )
+                        }
+                        if (conditionRuntime.shouldStop) {
+                            stopAllRunners(conditionRuntime.stopReason ?: "Stopped by strategy condition", emitStopAlert = true)
+                            break
                         }
                     } else {
-                        lossCounterForFlip++
-                        progressionLosses++
-                        currentBet = when {
-                            liveBot.onLossReset -> baseBet
-                            recovery.insuranceCapEnabled && progressionLosses >= recovery.maxProgressionLosses -> {
-                                appendBotLog("Insurance cap reached (${recovery.maxProgressionLosses}L)")
-                                if (recovery.insuranceResetToBase) baseBet else currentBet
-                            }
-                            else -> currentBet * (1.0 + onLossInc / 100.0)
-                        }
-                        if (switchStreak > 0 && lossCounterForFlip >= switchStreak) {
+                        if (outcome.isWin) {
                             lossCounterForFlip = 0
-                            _uiState.update { s -> s.copy(bot = s.bot.copy(isRollOver = !s.bot.isRollOver)) }
-                            appendBotLog("Flipped Over/Under after $switchStreak losses")
+                            progressionLosses = 0
+                            currentBet = if (liveBot.onWinReset) baseBet else currentBet * (1.0 + onWinInc / 100.0)
+                            if (recovery.chanceShiftingEnabled && liveBot.winChance != baseChance) {
+                                _uiState.update { s -> s.copy(bot = s.bot.copy(winChance = baseChance)) }
+                            }
+                        } else {
+                            lossCounterForFlip++
+                            progressionLosses++
+                            currentBet = when {
+                                liveBot.onLossReset -> baseBet
+                                recovery.insuranceCapEnabled && progressionLosses >= recovery.maxProgressionLosses -> {
+                                    appendBotLog("Insurance cap reached (${recovery.maxProgressionLosses}L)")
+                                    if (recovery.insuranceResetToBase) baseBet else currentBet
+                                }
+                                else -> currentBet * (1.0 + onLossInc / 100.0)
+                            }
+                            if (switchStreak > 0 && lossCounterForFlip >= switchStreak) {
+                                lossCounterForFlip = 0
+                                _uiState.update { s -> s.copy(bot = s.bot.copy(isRollOver = !s.bot.isRollOver)) }
+                                appendBotLog("Flipped Over/Under after $switchStreak losses")
+                            }
+                            if (recovery.pauseOnStreakEnabled && recovery.pauseAfterLosses > 0 && progressionLosses % recovery.pauseAfterLosses == 0) {
+                                appendBotLog("Micro-break: pausing ${recovery.pauseDurationSeconds}s after ${progressionLosses}L")
+                                delay(recovery.pauseDurationSeconds.coerceIn(1, 60) * 1000L)
+                            }
                         }
-                        if (recovery.pauseOnStreakEnabled && recovery.pauseAfterLosses > 0 && progressionLosses % recovery.pauseAfterLosses == 0) {
-                            appendBotLog("Micro-break: pausing ${recovery.pauseDurationSeconds}s after ${progressionLosses}L")
-                            delay(recovery.pauseDurationSeconds.coerceIn(1, 60) * 1000L)
-                        }
+                        currentBet = currentBet.coerceAtLeast(0.00000001)
+                        _uiState.update { it.copy(bot = it.bot.copy(currentBetAmount = currentBet)) }
                     }
-                    currentBet = currentBet.coerceAtLeast(0.00000001)
-                    _uiState.update { it.copy(bot = it.bot.copy(currentBetAmount = currentBet)) }
 
                     val stats = _uiState.value.statsFor(BetMode.BOT)
                     if (recovery.wagerRaceEnabled && recovery.wagerRaceTarget > 0.0 && stats.wagered >= recovery.wagerRaceTarget) {
@@ -1200,7 +1512,9 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                 // Clean cancellation
             } finally {
                 _uiState.update { it.copy(bot = it.bot.copy(isRunning = false)) }
-                DiceBotForegroundService.stop(getApplication())
+                if (!settings.value.alwaysKeepAliveBackground) {
+                    DiceBotForegroundService.stop(getApplication())
+                }
             }
         }
     }
@@ -1288,7 +1602,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                         break
                     }
 
-                    val outcome = executeSingleBet(BetMode.SCRIPT, nextBet, execState.chance, execState.bethigh) ?: break
+                    val outcome = executeSingleBet(BetMode.SCRIPT, nextBet, execState.chance, execState.bethigh, retryOnTransientNetworkError = true) ?: break
                     execState.previousbet = nextBet
                     execState.win = outcome.isWin
                     execState.lastroll = outcome.rolledNumber
@@ -1341,7 +1655,9 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                 appendScriptLog("Script stopped: ${e.message ?: "runtime guard"}")
             } finally {
                 _uiState.update { it.copy(script = it.script.copy(isRunning = false)) }
-                DiceBotForegroundService.stop(getApplication())
+                if (!settings.value.alwaysKeepAliveBackground) {
+                    DiceBotForegroundService.stop(getApplication())
+                }
             }
         }
     }
@@ -1355,6 +1671,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     fun applyStrategyToAuto(strategy: StrategyEntity) {
         val balance = settings.value.balance
         val baseBet = if (balance > 0.0) (balance * strategy.baseBetPercent / 100.0).coerceAtLeast(0.00000001) else 0.01
+        val blocks = StrategyConditionEngine.deserialize(strategy.conditionsJson)
         stopAllRunners(null)
         applyStrategyExtras(strategy)
         _uiState.update { state ->
@@ -1374,15 +1691,19 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                     stopOnProfitText = Formatters.crypto8(strategy.stopOnProfit),
                     stopOnLossText = Formatters.crypto8(strategy.stopOnLoss),
                     targetProfitText = Formatters.crypto8(strategy.stopOnProfit),
+                    activeStrategyName = strategy.name,
+                    activeConditionBlocks = blocks,
                 ),
             )
         }
-        postStatus("Applied '${strategy.name}' to Auto")
+        val condNote = if (blocks.isNotEmpty()) " (${blocks.size} condition blocks)" else ""
+        postStatus("Applied '${strategy.name}'$condNote to Auto")
     }
 
     fun applyStrategyToBot(strategy: StrategyEntity) {
         val balance = settings.value.balance
         val baseBet = if (balance > 0.0) (balance * strategy.baseBetPercent / 100.0).coerceAtLeast(0.00000001) else 0.01
+        val blocks = StrategyConditionEngine.deserialize(strategy.conditionsJson)
         stopAllRunners(null)
         applyStrategyExtras(strategy)
         _uiState.update { state ->
@@ -1403,10 +1724,12 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                     stopOnLossText = Formatters.crypto8(strategy.stopOnLoss),
                     targetProfitText = Formatters.crypto8(strategy.stopOnProfit),
                     betsPerSecond = strategy.betsPerSecond.coerceIn(1f, 20f),
+                    activeConditionBlocks = blocks,
                 ),
             )
         }
-        postStatus("Applied '${strategy.name}' to Bot")
+        val condNote = if (blocks.isNotEmpty()) " (${blocks.size} condition blocks)" else ""
+        postStatus("Applied '${strategy.name}'$condNote to Bot")
     }
 
     private fun applyStrategyExtras(strategy: StrategyEntity) {
@@ -1495,7 +1818,9 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     fun stopAllRunners(reason: String? = null, emitStopAlert: Boolean = false) {
         activeRunnerJob?.cancel()
         activeRunnerJob = null
-        DiceBotForegroundService.stop(getApplication())
+        if (!settings.value.alwaysKeepAliveBackground) {
+            DiceBotForegroundService.stop(getApplication())
+        }
         eventCounter++
         _uiState.update { state ->
             state.copy(
@@ -1505,6 +1830,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                 lastStopAlertEventId = if (emitStopAlert) eventCounter else state.lastStopAlertEventId,
             )
         }
+        pushFloatingHudSnapshot()
         if (reason != null) {
             postStatus(reason)
             if (emitStopAlert && settings.value.alertsWebhookEnabled) {
@@ -1518,8 +1844,14 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
 
     // --- Safety & Core Bet Execution ---
 
-    private fun triggerCooldown(hours: Int, reason: String) {
-        val durationMs = hours.coerceIn(1, 72) * 3600_000L
+    private fun triggerCooldown(hours: Int, minutes: Int, reason: String) {
+        val totalMinutes = (hours.coerceIn(0, 72) * 60L + minutes.coerceIn(0, 59)).coerceAtLeast(1L)
+        val durationMs = totalMinutes * 60_000L
+        val label = when {
+            hours > 0 && minutes > 0 -> "${hours}h ${minutes}m"
+            hours > 0 -> "${hours}h"
+            else -> "${minutes.coerceAtLeast(1)}m"
+        }
         val until = System.currentTimeMillis() + durationMs
         stopAllRunners(null, emitStopAlert = true)
         viewModelScope.launch { settingsStore.activateCooldown(until, reason) }
@@ -1529,7 +1861,10 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             reason = reason,
             remainingText = SafetyGuardEngine.formatDurationRemaining(durationMs),
         )
-        _uiState.update { it.copy(playBlockStatus = block, statusMessage = "$reason (${hours}h cooldown)") }
+        _uiState.update { state ->
+            val next = state.copy(playBlockStatus = block, statusMessage = "$reason ($label cooldown)")
+            next.copy(miniAiAdvice = computeMiniAiAdvice(settings.value, next))
+        }
     }
 
     private fun triggerUntilMidnightLock(reason: String) {
@@ -1610,6 +1945,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         betAmount: Double,
         winChance: Double,
         isRollOver: Boolean,
+        retryOnTransientNetworkError: Boolean = false,
     ): BetRecordEntity? {
         val currentSettings = settings.value
         checkPreBetSafetyGuard(betAmount)?.let { reason ->
@@ -1637,7 +1973,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         var updatedSiteBalances: Map<SupportedCoin, Double>? = null
 
         if (liveAttached) {
-            val liveRes = siteApiRepository.placeStakeDiceBet(
+            var liveRes = siteApiRepository.placeStakeDiceBet(
                 platform = currentSettings.sitePlatform,
                 rawDomain = currentSettings.siteDomain,
                 accessToken = currentSettings.siteAccessToken,
@@ -1646,10 +1982,23 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                 target = target,
                 isRollOver = isRollOver,
             )
+            if (!liveRes.success && retryOnTransientNetworkError) {
+                delay(1500L)
+                liveRes = siteApiRepository.placeStakeDiceBet(
+                    platform = currentSettings.sitePlatform,
+                    rawDomain = currentSettings.siteDomain,
+                    accessToken = currentSettings.siteAccessToken,
+                    amount = betAmount,
+                    coin = currentSettings.selectedCoin,
+                    target = target,
+                    isRollOver = isRollOver,
+                )
+            }
             if (!liveRes.success) {
                 postStatus(liveRes.errorMessage ?: "Site bet failed")
                 return null
             }
+            lastLiveBetSyncMs = System.currentTimeMillis()
             rolled = liveRes.rolledNumber
             isWin = liveRes.isWin
             profit = liveRes.profit
@@ -1724,7 +2073,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                 maxGreyStreak = max(currentStats.maxGreyStreak, newGreyStreak),
                 lastRoll = rolled,
                 lastRollWin = isWin,
-                last20Rolls = (listOf(outcomePill) + currentStats.last20Rolls).take(20),
+                last20Rolls = (listOf(outcomePill) + currentStats.last20Rolls).take(100),
                 profitHistory = appendProfitPoint(currentStats.profitHistory, newProfit),
             )
 
@@ -1745,13 +2094,25 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
                 state.siteConnection
             }
 
-            state.copy(
+            val updatedBigMult = BigMultiplierTracker.recordRoll(
+                current = state.bigMultiplierState,
+                rolledNumber = rolled,
+                houseEdgePercent = currentSettings.houseEdgePercent,
+            )
+
+            val updatedState = state.copy(
                 seedState = state.seedState.copy(nonce = nextNonce),
                 siteConnection = updatedConn,
                 modeStats = newMap,
+                bigMultiplierState = updatedBigMult,
+                lastAutoSyncEpochMs = if (liveAttached) System.currentTimeMillis() else state.lastAutoSyncEpochMs,
                 lastWinEventId = if (isWin) eventCounter else state.lastWinEventId,
             )
+            updatedState.copy(
+                miniAiAdvice = computeMiniAiAdvice(currentSettings.copy(balance = newBalance), updatedState),
+            )
         }
+        pushFloatingHudSnapshot(currentSettings.copy(balance = newBalance))
 
         // Evaluate Screenshot 1 Reset Seed (7 rules) & Zig Zag / High Low (5 rules)
         val eval = AutomationRuleEvaluator.evaluateAfterBet(
@@ -1820,21 +2181,26 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         } else if (currentSettings.targetCooldownEnabled && activeTargetProfit > 0.0 && computedNewModeProfit >= activeTargetProfit) {
             triggerCooldown(
                 hours = currentSettings.cooldownHours,
+                minutes = currentSettings.cooldownMinutes,
                 reason = "Target profit achieved (+${Formatters.crypto8(computedNewModeProfit)} ${currentSettings.selectedCoin.symbol})",
             )
         } else if (currentSettings.below80CooldownEnabled) {
             val isBusted = newBalance <= 0.00000001
             val isBelow80 = currentSettings.referenceBalance > 0.0 && newBalance < (currentSettings.referenceBalance * 0.80)
             if (isBusted) {
-                triggerCooldown(currentSettings.cooldownHours, "Balance busted — safety cooldown started")
+                triggerCooldown(currentSettings.cooldownHours, currentSettings.cooldownMinutes, "Balance busted — safety cooldown started")
             } else if (isBelow80) {
                 val pctRemaining = (newBalance / currentSettings.referenceBalance) * 100.0
-                triggerCooldown(currentSettings.cooldownHours, "Balance dropped below 80% (${Formatters.roll2(pctRemaining)}% remaining)")
+                triggerCooldown(
+                    currentSettings.cooldownHours,
+                    currentSettings.cooldownMinutes,
+                    "Balance dropped below 80% (${Formatters.roll2(pctRemaining)}% remaining)",
+                )
             }
         }
 
         // Keep persistent screen-off notification updated (throttled to ~1/sec)
-        if (mode != BetMode.MANUAL) {
+        if (mode != BetMode.MANUAL || currentSettings.alwaysKeepAliveBackground) {
             syncForegroundServiceForActiveRun(force = false)
         }
 
@@ -1849,6 +2215,7 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
             ui.auto.isRunning -> BetMode.AUTO
             ui.bot.isRunning -> BetMode.BOT
             ui.script.isRunning -> BetMode.SCRIPT
+            cfg.alwaysKeepAliveBackground -> BetMode.MANUAL
             else -> null
         } ?: return
 
@@ -1858,9 +2225,10 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
 
         val stats = ui.statsFor(activeMode)
         val coin = cfg.selectedCoin.symbol
+        val label = if (ui.auto.isRunning || ui.bot.isRunning || ui.script.isRunning) activeMode.label else "Always-On"
         DiceBotForegroundService.startOrUpdate(
             context = getApplication(),
-            modeLabel = activeMode.label,
+            modeLabel = label,
             balanceText = "${Formatters.crypto8(cfg.balance)} $coin",
             profitText = Formatters.cryptoSigned8(stats.profit),
             wins = stats.wins,

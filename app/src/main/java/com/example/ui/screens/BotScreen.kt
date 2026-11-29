@@ -44,13 +44,18 @@ import com.example.data.Formatters
 import com.example.data.ModeStats
 import com.example.data.ResetSeedRules
 import com.example.data.ZigZagRules
+import com.example.engine.BigMultiplierSuggestionState
+import com.example.engine.MiniAiAgentAdvice
+import com.example.engine.MultiplierDroughtItem
 import com.example.engine.ProvablyFairEngine
 import com.example.ui.components.BalanceAndSeedLine
 import com.example.ui.components.BalancePercentAndTargetLine
+import com.example.ui.components.BigMultiplierSuggestionCard
 import com.example.ui.components.BotSpeedCard
 import com.example.ui.components.CompactNumericInput
 import com.example.ui.components.LiveProfitGraphAndStatsCard
 import com.example.ui.components.MultiplierRollChanceCard
+import com.example.ui.components.OfflineMiniAiAgentCard
 import com.example.ui.components.RecentRollsLine
 import com.example.ui.components.ResetSeedRulesCard
 import com.example.ui.components.StreakStatsLine
@@ -70,6 +75,9 @@ fun BotScreen(
     resetSeedRules: ResetSeedRules,
     botSpeedConfig: BotSpeedConfig,
     zigZagRules: ZigZagRules,
+    bigMultiplierState: BigMultiplierSuggestionState,
+    miniAiAdvice: MiniAiAgentAdvice,
+    anyRunning: Boolean,
     onOpenBalanceDialog: () -> Unit,
     onOpenClientSeedDialog: () -> Unit,
     onApplyBalancePercent: (String) -> Unit,
@@ -80,6 +88,11 @@ fun BotScreen(
     onToggleGraph: () -> Unit,
     onResetStats: () -> Unit,
     onToggleBot: () -> Unit,
+    onStopRun: () -> Unit,
+    onTakeBreak: () -> Unit,
+    onApplyBigMultiplier: (MultiplierDroughtItem) -> Unit,
+    onUpdateTrackedMultipliers: (String) -> Unit,
+    onResetBigMultiplierDroughts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
@@ -119,6 +132,29 @@ fun BotScreen(
                 onPercentChange = onApplyBalancePercent,
                 onTargetProfitChange = { v -> onUpdateBotState { it.copy(targetProfitText = v, stopOnProfitText = v) } },
             )
+        }
+
+        if (settings.miniAiAgentEnabled) {
+            item(key = "bot_mini_ai_agent") {
+                OfflineMiniAiAgentCard(
+                    advice = miniAiAdvice,
+                    anyRunning = anyRunning,
+                    onStopRun = onStopRun,
+                    onTakeBreak = onTakeBreak,
+                )
+            }
+        }
+
+        if (settings.bigMultiplierSuggestionEnabled) {
+            item(key = "bot_big_multiplier_suggestion") {
+                BigMultiplierSuggestionCard(
+                    state = bigMultiplierState,
+                    trackedCsv = settings.trackedMultipliersCsv,
+                    onApplySuggestion = onApplyBigMultiplier,
+                    onUpdateMultipliers = onUpdateTrackedMultipliers,
+                    onResetDroughts = onResetBigMultiplierDroughts,
+                )
+            }
         }
 
         // Live Profit Graph & Stats for Bot
@@ -163,13 +199,17 @@ fun BotScreen(
                             Column {
                                 Text(
                                     text = state.activeStrategyName,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "Next Bet: ${Formatters.crypto8(state.currentBetAmount)} $coin",
+                                    text = if (state.activeConditionBlocks.isNotEmpty()) {
+                                        "Next: ${Formatters.crypto8(state.currentBetAmount)} $coin • ${state.activeConditionBlocks.size} Cond (Top-Down)"
+                                    } else {
+                                        "Next Bet: ${Formatters.crypto8(state.currentBetAmount)} $coin"
+                                    },
                                     style = MonoNumericStyle.copy(fontSize = 11.sp),
-                                    color = extra.mutedText,
+                                    color = if (state.activeConditionBlocks.isNotEmpty()) extra.profitSteady else extra.mutedText,
                                 )
                             }
                         }

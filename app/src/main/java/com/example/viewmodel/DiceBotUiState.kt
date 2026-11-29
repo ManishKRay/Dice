@@ -9,9 +9,12 @@ import com.example.data.ModeStats
 import com.example.data.ResetSeedRules
 import com.example.data.SiteConnectionStatus
 import com.example.data.ZigZagRules
+import com.example.engine.BigMultiplierSuggestionState
+import com.example.engine.BigMultiplierTracker
+import com.example.engine.MiniAiAgentAdvice
 import com.example.engine.PlayBlockStatus
 import com.example.engine.ProvablyFairEngine
-import com.example.engine.StressTestResult
+import com.example.engine.StrategyConditionBlock
 import com.example.engine.VerificationResult
 
 data class SeedState(
@@ -72,6 +75,8 @@ data class AutoBetState(
     val betsPlacedInRun: Int = 0,
     val currentBetAmount: Double = 0.01,
     val showGraph: Boolean = true,
+    val activeStrategyName: String = "",
+    val activeConditionBlocks: List<StrategyConditionBlock> = emptyList(),
 ) {
     fun multiplier(houseEdge: Double = 1.0): Double = ProvablyFairEngine.multiplierFromChance(winChance, houseEdge)
     val multiplier: Double get() = ProvablyFairEngine.multiplierFromChance(winChance)
@@ -98,6 +103,7 @@ data class BotControlState(
     val isRunning: Boolean = false,
     val currentBetAmount: Double = 0.01,
     val showGraph: Boolean = true,
+    val activeConditionBlocks: List<StrategyConditionBlock> = emptyList(),
     val logs: List<String> = listOf("Bot ready. Configure rules or apply a Strategy."),
 ) {
     fun multiplier(houseEdge: Double = 1.0): Double = ProvablyFairEngine.multiplierFromChance(winChance, houseEdge)
@@ -146,8 +152,9 @@ data class DiceBotUiState(
     val advancedRecovery: AdvancedRecoveryConfig = AdvancedRecoveryConfig(),
     val siteConnection: SiteConnectionStatus = SiteConnectionStatus(),
     val isConnectingSite: Boolean = false,
-    val isRunningStressTest: Boolean = false,
-    val stressTestResult: StressTestResult? = null,
+    val bigMultiplierState: BigMultiplierSuggestionState = BigMultiplierTracker.createInitial(),
+    val miniAiAdvice: MiniAiAgentAdvice = MiniAiAgentAdvice(),
+    val lastAutoSyncEpochMs: Long = 0L,
     val statusMessage: String? = null,
     val pendingHighBetConfirm: Double? = null,
     val isRefreshingRates: Boolean = false,

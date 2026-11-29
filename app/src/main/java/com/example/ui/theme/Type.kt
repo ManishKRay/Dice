@@ -8,24 +8,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
-// Plus Jakarta Sans matches Stake's clean geometric rounded typography in manual.jpeg
+// Register ONLY the Regular static font so Android/Compose FontSynthesis renders true bold weight for Bold/ExtraBold
 val ManualSansFontFamily = FontFamily(
     Font(R.font.plus_jakarta_sans, FontWeight.Normal),
-    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
-    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
-    Font(R.font.plus_jakarta_sans, FontWeight.Bold),
 )
 
 val JetBrainsMonoFontFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Normal),
-    Font(R.font.jetbrains_mono, FontWeight.Medium),
-    Font(R.font.jetbrains_mono, FontWeight.Bold),
 )
 
 val Typography = Typography(
     displaySmall = TextStyle(
         fontFamily = ManualSansFontFamily,
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.ExtraBold,
         fontSize = 26.sp,
         lineHeight = 32.sp,
         letterSpacing = (-0.2).sp,
@@ -45,14 +40,14 @@ val Typography = Typography(
     ),
     titleMedium = TextStyle(
         fontFamily = ManualSansFontFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 15.sp,
         lineHeight = 20.sp,
     ),
     titleSmall = TextStyle(
         fontFamily = ManualSansFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 13.5.sp,
         lineHeight = 18.sp,
     ),
     bodyLarge = TextStyle(
@@ -75,13 +70,13 @@ val Typography = Typography(
     ),
     labelLarge = TextStyle(
         fontFamily = ManualSansFontFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
     ),
     labelMedium = TextStyle(
         fontFamily = ManualSansFontFamily,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 11.5.sp,
         lineHeight = 14.sp,
     ),
@@ -93,10 +88,10 @@ val Typography = Typography(
     ),
 )
 
-// Clean geometric tabular numbers matching manual.jpeg's crisp readouts
+// Crisp bold tabular numbers for balances, profits, rolled numbers, and targets
 val MonoNumericStyle = TextStyle(
     fontFamily = ManualSansFontFamily,
-    fontWeight = FontWeight.SemiBold,
+    fontWeight = FontWeight.Bold,
     fontSize = 13.sp,
     lineHeight = 17.sp,
     fontFeatureSettings = "tnum",

@@ -78,12 +78,12 @@ fun SliderChanceToggleRow(
 
             Text(
                 text = if (isHidden) {
-                    "${if (isRollOver) "Over" else "Under"} • ${Formatters.roll2(multiplier)}×"
+                    "${Formatters.roll2(winChance)}% • ${if (isRollOver) "Over" else "Under"} • ${Formatters.roll2(multiplier)}×"
                 } else {
                     "${Formatters.roll2(winChance)}% • ${Formatters.roll2(multiplier)}×"
                 },
-                style = MonoNumericStyle.copy(fontSize = 11.5.sp),
-                color = extra.mutedText,
+                style = MonoNumericStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
+                color = if (isHidden) MaterialTheme.colorScheme.onSurface else extra.mutedText,
             )
         }
     }

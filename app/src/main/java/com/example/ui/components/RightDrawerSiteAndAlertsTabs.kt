@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,8 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -53,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,6 +83,7 @@ import com.example.data.SiteConnectionStatus
 import com.example.data.SitePlatformAdapter
 import com.example.data.SupportedCoin
 import com.example.data.ZigZagRules
+import com.example.service.FloatingHudOverlayService
 import com.example.ui.theme.CodeEditorStyle
 import com.example.ui.theme.LocalDiceBotColors
 import com.example.ui.theme.MonoNumericStyle
@@ -233,11 +238,20 @@ internal fun SiteApiTabContent(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(
-                    text = siteConnection.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = siteConnection.message,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (siteConnection.isConnected) {
+                        Text(
+                            text = "Auto-Refresh Active • Syncs balance & seeds every 10s",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = extra.profitSteady,
+                        )
+                    }
+                }
             }
         }
     }
@@ -399,38 +413,51 @@ internal fun BotRulesAndHudTabContent(
     onUpdateResetSeedRules: ((ResetSeedRules) -> ResetSeedRules) -> Unit,
     onUpdateBotSpeedConfig: ((BotSpeedConfig) -> BotSpeedConfig) -> Unit,
     onUpdateZigZagRules: ((ZigZagRules) -> ZigZagRules) -> Unit,
+    onToggleFloatingHud: (Boolean) -> Unit,
     onUpdateFeedbackAndHud: (Int, Boolean, Boolean, Boolean, Float, Boolean) -> Unit,
-    onUpdateBackgroundRun: (Boolean, Boolean) -> Unit,
+    onUpdateBackgroundRun: (Boolean, Boolean, Boolean) -> Unit,
+    onRequestOverlayPermission: () -> Unit,
     onLaunchAmoledSaver: () -> Unit,
 ) {
     val extra = LocalDiceBotColors.current
     val context = LocalContext.current
-    var tiltWarn by remember { mutableIntStateOf(settings.tiltWarnLosses) }
+    val canDrawOverApps = FloatingHudOverlayService.canDrawOverlays(context)
     var haptics by remember { mutableStateOf(settings.hapticFeedbackEnabled) }
     var audible by remember { mutableStateOf(settings.audibleAlertOnStop) }
-    var hudEnabled by remember { mutableStateOf(settings.floatingHudEnabled) }
     var hudOpacity by remember { mutableFloatStateOf(settings.floatingHudOpacity) }
     var hudMinimized by remember { mutableStateOf(settings.floatingHudMinimized) }
 
-    LaunchedEffect(settings.floatingHudEnabled, settings.floatingHudOpacity, settings.floatingHudMinimized, settings.tiltWarnLosses) {
-        tiltWarn = settings.tiltWarnLosses
+    LaunchedEffect(settings.floatingHudEnabled, settings.floatingHudOpacity, settings.floatingHudMinimized, settings.hapticFeedbackEnabled, settings.audibleAlertOnStop) {
         haptics = settings.hapticFeedbackEnabled
         audible = settings.audibleAlertOnStop
-        hudEnabled = settings.floatingHudEnabled
         hudOpacity = settings.floatingHudOpacity
         hudMinimized = settings.floatingHudMinimized
     }
 
-    // Screen-Off Execution & AMOLED Black Saver Card
-    DrawerSectionCard(icon = Icons.Default.PowerSettingsNew, title = "Screen-Off & AMOLED Mode") {
+    // 1. Screen-Off & Always-On Execution Card
+    DrawerSectionCard(icon = Icons.Default.PowerSettingsNew, title = "Screen-Off & Always-On Mode") {
         DrawerSwitchRow(
             title = "Run With Screen Off (Foreground)",
-            subtitle = "Keeps Auto, Bot & Script alive with live notification & CPU wake lock",
+            subtitle = "CPU WakeLock + WiFiLock keeps Auto, Bot & Script alive when locked",
             checked = settings.backgroundRunEnabled,
             onCheckedChange = { enabled ->
-                onUpdateBackgroundRun(enabled, settings.keepScreenAwake)
+                onUpdateBackgroundRun(enabled, settings.keepScreenAwake, settings.alwaysKeepAliveBackground)
             },
             testTag = "rules_background_run_switch",
+        )
+
+        DrawerSwitchRow(
+            title = "Always-On Screen-Off Keep-Alive",
+            subtitle = "Stay active in background continuously even between runs",
+            checked = settings.alwaysKeepAliveBackground,
+            onCheckedChange = { alwaysOn ->
+                onUpdateBackgroundRun(
+                    if (alwaysOn) true else settings.backgroundRunEnabled,
+                    settings.keepScreenAwake,
+                    alwaysOn,
+                )
+            },
+            testTag = "rules_always_keep_alive_switch",
         )
 
         DrawerSwitchRow(
@@ -438,7 +465,7 @@ internal fun BotRulesAndHudTabContent(
             subtitle = "Prevents screen timeout during active sessions",
             checked = settings.keepScreenAwake,
             onCheckedChange = { awake ->
-                onUpdateBackgroundRun(settings.backgroundRunEnabled, awake)
+                onUpdateBackgroundRun(settings.backgroundRunEnabled, awake, settings.alwaysKeepAliveBackground)
             },
             testTag = "rules_keep_awake_switch",
         )
@@ -453,25 +480,33 @@ internal fun BotRulesAndHudTabContent(
         ) {
             Icon(Icons.Default.Bedtime, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Launch AMOLED Black Saver")
+            Text("Launch AMOLED Black Saver", fontWeight = FontWeight.Bold)
         }
 
         OutlinedButton(
             onClick = {
                 try {
-                    val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:${context.packageName}")
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    context.startActivity(intent)
+                    context.startActivity(direct)
                 } catch (_: Exception) {
                     try {
-                        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                            data = Uri.fromParts("package", context.packageName, null)
+                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        context.startActivity(fallback)
+                        context.startActivity(intent)
                     } catch (_: Exception) {
-                        // Ignore on restricted devices
+                        try {
+                            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(fallback)
+                        } catch (_: Exception) {
+                            // Ignore on restricted devices
+                        }
                     }
                 }
             },
@@ -483,11 +518,67 @@ internal fun BotRulesAndHudTabContent(
         ) {
             Icon(Icons.Default.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Battery Optimization Settings", style = MaterialTheme.typography.labelMedium)
+            Text("Allow Unrestricted Screen-Off Run", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
         }
     }
 
-    // Screenshot 1: Reset Seed, Bot Speed, Zig Zag / High Low right inside Top-Right Drawer
+    // 2. System-Wide Floating Mini-HUD (Floats Over Any App)
+    DrawerSectionCard(icon = Icons.Default.PictureInPictureAlt, title = "Floating Mini-HUD (Over Any App)") {
+        DrawerSwitchRow(
+            title = "Floating Mini-HUD Overlay",
+            subtitle = if (canDrawOverApps) {
+                "Overlay permission granted • Floats over any Android app"
+            } else {
+                "Grant 'Display over other apps' permission to float over any app"
+            },
+            checked = settings.floatingHudEnabled,
+            onCheckedChange = onToggleFloatingHud,
+            testTag = "hud_enable_switch",
+        )
+
+        if (!canDrawOverApps) {
+            OutlinedButton(
+                onClick = onRequestOverlayPermission,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .testTag("hud_grant_overlay_permission_button"),
+            ) {
+                Text("Grant 'Display Over Other Apps'", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+            }
+        }
+
+        if (settings.floatingHudEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("HUD Opacity", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
+                Text("${(hudOpacity * 100).roundToInt()}%", style = MonoNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
+            }
+            Slider(
+                value = hudOpacity,
+                onValueChange = { hudOpacity = it },
+                onValueChangeFinished = {
+                    onUpdateFeedbackAndHud(settings.tiltWarnLosses, haptics, audible, settings.floatingHudEnabled, hudOpacity, hudMinimized)
+                },
+                valueRange = 0.50f..1.0f,
+            )
+            DrawerSwitchRow(
+                title = "Start Minimized Bubble",
+                subtitle = "Collapse HUD into a small draggable circle",
+                checked = hudMinimized,
+                onCheckedChange = {
+                    hudMinimized = it
+                    onUpdateFeedbackAndHud(settings.tiltWarnLosses, haptics, audible, settings.floatingHudEnabled, hudOpacity, it)
+                },
+                testTag = "hud_minimized_switch",
+            )
+        }
+    }
+
+    // 3. Automation Rules: Reset Seed, Bot Speed, Zig Zag / High Low
     ResetSeedRulesCard(
         rules = resetSeedRules,
         onUpdateRules = onUpdateResetSeedRules,
@@ -506,75 +597,15 @@ internal fun BotRulesAndHudTabContent(
         initiallyExpanded = true,
     )
 
-    // Floating Mini-HUD & Feedback (Screenshot 2)
-    DrawerSectionCard(icon = Icons.Default.PictureInPictureAlt, title = "Floating Mini-HUD & Feedback") {
-        DrawerSwitchRow(
-            title = "In-App Floating Mini-HUD",
-            subtitle = "Draggable balance, profit & quick Bet/Stop overlay",
-            checked = hudEnabled,
-            onCheckedChange = {
-                hudEnabled = it
-                onUpdateFeedbackAndHud(tiltWarn, haptics, audible, it, hudOpacity, hudMinimized)
-            },
-            testTag = "hud_enable_switch",
-        )
-
-        if (hudEnabled) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("HUD Opacity", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
-                Text("${(hudOpacity * 100).roundToInt()}%", style = MonoNumericStyle.copy(fontSize = 11.sp), color = MaterialTheme.colorScheme.primary)
-            }
-            Slider(
-                value = hudOpacity,
-                onValueChange = { hudOpacity = it },
-                onValueChangeFinished = {
-                    onUpdateFeedbackAndHud(tiltWarn, haptics, audible, hudEnabled, hudOpacity, hudMinimized)
-                },
-                valueRange = 0.50f..1.0f,
-            )
-            DrawerSwitchRow(
-                title = "Start Minimized Bubble",
-                subtitle = "Collapse HUD into a small draggable circle",
-                checked = hudMinimized,
-                onCheckedChange = {
-                    hudMinimized = it
-                    onUpdateFeedbackAndHud(tiltWarn, haptics, audible, hudEnabled, hudOpacity, it)
-                },
-                testTag = "hud_minimized_switch",
-            )
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        Text("Tilt Warning Streak", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf(0 to "Off", 5 to "5L", 6 to "6L", 8 to "8L").forEach { (count, label) ->
-                SelectableChipPill(
-                    text = label,
-                    selected = tiltWarn == count,
-                    onClick = {
-                        tiltWarn = count
-                        onUpdateFeedbackAndHud(count, haptics, audible, hudEnabled, hudOpacity, hudMinimized)
-                    },
-                    modifier = Modifier.weight(1f),
-                    testTag = "tilt_warn_$count",
-                )
-            }
-        }
-
+    // 4. Haptics & Audible Feedback
+    DrawerSectionCard(icon = Icons.Default.NotificationsActive, title = "Haptics & Sound") {
         DrawerSwitchRow(
             title = "Haptic Feedback",
             subtitle = "Vibrate subtly on wins and guard stops",
             checked = haptics,
             onCheckedChange = {
                 haptics = it
-                onUpdateFeedbackAndHud(tiltWarn, it, audible, hudEnabled, hudOpacity, hudMinimized)
+                onUpdateFeedbackAndHud(settings.tiltWarnLosses, it, audible, settings.floatingHudEnabled, hudOpacity, hudMinimized)
             },
             testTag = "haptic_feedback_switch",
         )
@@ -585,7 +616,7 @@ internal fun BotRulesAndHudTabContent(
             checked = audible,
             onCheckedChange = {
                 audible = it
-                onUpdateFeedbackAndHud(tiltWarn, haptics, it, hudEnabled, hudOpacity, hudMinimized)
+                onUpdateFeedbackAndHud(settings.tiltWarnLosses, haptics, it, settings.floatingHudEnabled, hudOpacity, hudMinimized)
             },
             testTag = "audible_alert_switch",
         )
@@ -800,12 +831,33 @@ internal fun AlertsAndBackupTabContent(
     }
 }
 
+internal data class DrawerCollapseSignal(
+    val epoch: Int = 0,
+    val expanded: Boolean = true,
+)
+
+internal val LocalDrawerCollapseSignal = compositionLocalOf { DrawerCollapseSignal() }
+
 @Composable
 internal fun DrawerSectionCard(
     icon: ImageVector,
     title: String,
+    initiallyExpanded: Boolean = true,
     content: @Composable () -> Unit,
 ) {
+    var expanded by remember(title) { mutableStateOf(initiallyExpanded) }
+    val collapseSignal = LocalDrawerCollapseSignal.current
+
+    LaunchedEffect(collapseSignal.epoch) {
+        if (collapseSignal.epoch > 0) {
+            expanded = collapseSignal.expanded
+        }
+    }
+
+    val safeTag = remember(title) {
+        title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+    }
+
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
@@ -815,23 +867,66 @@ internal fun DrawerSectionCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (expanded) 8.dp else 0.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(17.dp),
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+
                 Spacer(Modifier.width(6.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+
+                Surface(
+                    onClick = { expanded = !expanded },
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.testTag("drawer_minimize_$safeTag"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (expanded) "Minimize $title" else "Expand $title",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
-            content()
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    content()
+                }
+            }
         }
     }
 }

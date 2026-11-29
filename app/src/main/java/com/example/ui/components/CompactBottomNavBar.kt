@@ -60,15 +60,13 @@ import com.example.data.DiceTab
 @Composable
 fun CompactBottomNavBar(
     selectedTab: DiceTab,
-    hideScriptTab: Boolean,
-    hideHistoryTab: Boolean,
+    hiddenTabs: Set<String>,
     onSelectTab: (DiceTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val visibleTabs = DiceTab.entries.filter { tab ->
-        !(tab == DiceTab.SCRIPT && hideScriptTab) &&
-            !(tab == DiceTab.HISTORY && hideHistoryTab)
-    }
+        !hiddenTabs.contains(tab.id)
+    }.ifEmpty { listOf(DiceTab.MANUAL) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -143,15 +141,13 @@ fun CompactBottomNavBar(
 @Composable
 fun AdaptiveNavigationRail(
     selectedTab: DiceTab,
-    hideScriptTab: Boolean,
-    hideHistoryTab: Boolean,
+    hiddenTabs: Set<String>,
     onSelectTab: (DiceTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val visibleTabs = DiceTab.entries.filter { tab ->
-        !(tab == DiceTab.SCRIPT && hideScriptTab) &&
-            !(tab == DiceTab.HISTORY && hideHistoryTab)
-    }
+        !hiddenTabs.contains(tab.id)
+    }.ifEmpty { listOf(DiceTab.MANUAL) }
 
     Surface(
         modifier = modifier.fillMaxHeight(),

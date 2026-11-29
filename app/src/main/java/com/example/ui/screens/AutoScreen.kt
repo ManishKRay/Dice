@@ -50,14 +50,19 @@ import com.example.data.AppSettings
 import com.example.data.CoinRate
 import com.example.data.Formatters
 import com.example.data.ModeStats
+import com.example.engine.BigMultiplierSuggestionState
+import com.example.engine.MiniAiAgentAdvice
+import com.example.engine.MultiplierDroughtItem
 import com.example.engine.ProvablyFairEngine
 import com.example.ui.components.BalanceAndSeedLine
 import com.example.ui.components.BalancePercentAndTargetLine
 import com.example.ui.components.BetAmountField
+import com.example.ui.components.BigMultiplierSuggestionCard
 import com.example.ui.components.CompactNumericInput
 import com.example.ui.components.DiceSliderCard
 import com.example.ui.components.LiveProfitGraphAndStatsCard
 import com.example.ui.components.MultiplierRollChanceCard
+import com.example.ui.components.OfflineMiniAiAgentCard
 import com.example.ui.components.RecentRollsLine
 import com.example.ui.components.SliderChanceToggleRow
 import com.example.ui.components.StreakStatsLine
@@ -74,6 +79,9 @@ fun AutoScreen(
     state: AutoBetState,
     stats: ModeStats,
     isPlayBlocked: Boolean,
+    bigMultiplierState: BigMultiplierSuggestionState,
+    miniAiAdvice: MiniAiAgentAdvice,
+    anyRunning: Boolean,
     onOpenBalanceDialog: () -> Unit,
     onOpenClientSeedDialog: () -> Unit,
     onToggleHideSliderChance: () -> Unit,
@@ -81,6 +89,11 @@ fun AutoScreen(
     onUpdateAutoState: ((AutoBetState) -> AutoBetState) -> Unit,
     onResetStats: () -> Unit,
     onToggleAutobet: () -> Unit,
+    onStopRun: () -> Unit,
+    onTakeBreak: () -> Unit,
+    onApplyBigMultiplier: (MultiplierDroughtItem) -> Unit,
+    onUpdateTrackedMultipliers: (String) -> Unit,
+    onResetBigMultiplierDroughts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
@@ -167,6 +180,29 @@ fun AutoScreen(
             }
         }
 
+        if (settings.miniAiAgentEnabled) {
+            item(key = "auto_mini_ai_agent") {
+                OfflineMiniAiAgentCard(
+                    advice = miniAiAdvice,
+                    anyRunning = anyRunning,
+                    onStopRun = onStopRun,
+                    onTakeBreak = onTakeBreak,
+                )
+            }
+        }
+
+        if (settings.bigMultiplierSuggestionEnabled) {
+            item(key = "auto_big_multiplier_suggestion") {
+                BigMultiplierSuggestionCard(
+                    state = bigMultiplierState,
+                    trackedCsv = settings.trackedMultipliersCsv,
+                    onApplySuggestion = onApplyBigMultiplier,
+                    onUpdateMultipliers = onUpdateTrackedMultipliers,
+                    onResetDroughts = onResetBigMultiplierDroughts,
+                )
+            }
+        }
+
         // Live Profit Graph & Stats (Profit stays non-red even when negative!)
         item(key = "auto_graph_stats") {
             LiveProfitGraphAndStatsCard(
@@ -193,6 +229,35 @@ fun AutoScreen(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (state.activeConditionBlocks.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = extra.profitSteady.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, extra.profitSteady.copy(alpha = 0.5f)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${state.activeStrategyName.ifBlank { "Strategy" }} • ${state.activeConditionBlocks.size} Conditions (Top-Down)",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = extra.profitSteady,
+                                )
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable {
+                                        onUpdateAutoState { it.copy(activeStrategyName = "", activeConditionBlocks = emptyList()) }
+                                    },
+                                )
+                            }
+                        }
+                    }
                     Button(
                         onClick = onToggleAutobet,
                         enabled = state.isRunning || !isPlayBlocked,

@@ -224,7 +224,7 @@ fun BalanceAndCoinDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (siteConnection.isConnected) {
-                                    "Original Balance • ${siteConnection.username ?: "Connected"}"
+                                    "Auto-Sync Active • ${siteConnection.username ?: "Connected"}"
                                 } else {
                                     "Site Wallet Not Synced"
                                 },
@@ -233,7 +233,7 @@ fun BalanceAndCoinDialog(
                             )
                             Text(
                                 text = if (siteConnection.isConnected) {
-                                    "Tap Sync to refresh live balances from ${siteConnection.domain.removePrefix("https://")}"
+                                    "Auto-refreshing live balances every 10s from ${siteConnection.domain.removePrefix("https://")}"
                                 } else {
                                     "Connect Stake / mirror API to load original balance"
                                 },

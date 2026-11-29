@@ -1,10 +1,13 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,11 +58,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +83,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.BetMode
@@ -85,6 +93,8 @@ import com.example.data.CoinRate
 import com.example.data.DiceTab
 import com.example.data.Formatters
 import com.example.data.SupportedCoin
+import com.example.service.FloatingHudOverlayBridge
+import com.example.service.FloatingHudOverlayService
 import com.example.ui.components.AdaptiveNavigationRail
 import com.example.ui.components.AmoledScreenSaverOverlay
 import com.example.ui.components.AppDrawerContent
@@ -118,6 +128,7 @@ fun DiceBotApp(
     val betHistory by viewModel.betHistory.collectAsStateWithLifecycle()
     val strategies by viewModel.strategies.collectAsStateWithLifecycle()
     val savedScripts by viewModel.savedScripts.collectAsStateWithLifecycle()
+    val isSystemOverlayRunning by FloatingHudOverlayBridge.isOverlayRunning.collectAsStateWithLifecycle()
 
     val leftDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val rightDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -142,6 +153,69 @@ fun DiceBotApp(
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.syncFloatingHudService()
+        // Android 11+ / OEMs can take ~300-450ms after returning from Settings to update Settings.canDrawOverlays
+        scope.launch {
+            kotlinx.coroutines.delay(450L)
+            viewModel.syncFloatingHudService()
+        }
+    }
+
+    val requestOverlayPermission = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !FloatingHudOverlayService.canDrawOverlays(context)) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                )
+                overlayPermissionLauncher.launch(intent)
+            } catch (_: Exception) {
+                // Fallback handled by in-app Mini-HUD
+            }
+        } else {
+            viewModel.syncFloatingHudService()
+        }
+    }
+
+    val toggleFloatingHudWithPermission: (Boolean) -> Unit = { enable ->
+        if (enable) ensureNotificationPermissionIfNeeded()
+        viewModel.updateFeedbackAndHud(
+            tiltWarnLosses = settings.tiltWarnLosses,
+            hapticEnabled = settings.hapticFeedbackEnabled,
+            audibleAlert = settings.audibleAlertOnStop,
+            floatingHudEnabled = enable,
+            floatingHudOpacity = settings.floatingHudOpacity,
+            floatingHudMinimized = settings.floatingHudMinimized,
+        )
+        if (enable && !FloatingHudOverlayService.canDrawOverlays(context)) {
+            requestOverlayPermission()
+        }
+    }
+
+    // Keep system Floating Mini-HUD synchronized when returning from Settings or switching DiceBot to another app
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestFloatingHudEnabled by rememberUpdatedState(settings.floatingHudEnabled)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.syncFloatingHudService()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (latestFloatingHudEnabled && FloatingHudOverlayService.canDrawOverlays(context)) {
+                        FloatingHudOverlayService.start(context)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     var showSeedDialog by remember { mutableStateOf(false) }
@@ -175,12 +249,14 @@ fun DiceBotApp(
         scope.launch { rightDrawerState.open() }
     }
 
-    // Close drawers or return to Manual tab cleanly on Android Back button
-    BackHandler(enabled = !uiState.isAppLocked && (rightDrawerState.isOpen || leftDrawerState.isOpen || uiState.selectedTab != DiceTab.MANUAL)) {
+    val firstVisibleTab = DiceTab.entries.firstOrNull { !settings.isTabHidden(it) } ?: DiceTab.MANUAL
+
+    // Close drawers or return to first visible tab cleanly on Android Back button
+    BackHandler(enabled = !uiState.isAppLocked && (rightDrawerState.isOpen || leftDrawerState.isOpen || uiState.selectedTab != firstVisibleTab)) {
         when {
             rightDrawerState.isOpen -> scope.launch { rightDrawerState.close() }
             leftDrawerState.isOpen -> scope.launch { leftDrawerState.close() }
-            else -> viewModel.selectTab(DiceTab.MANUAL)
+            else -> viewModel.selectTab(firstVisibleTab)
         }
     }
 
@@ -247,10 +323,11 @@ fun DiceBotApp(
                         botSpeedConfig = uiState.botSpeedConfig,
                         zigZagRules = uiState.zigZagRules,
                         onSelectSection = viewModel::selectRightDrawerSection,
-                        onToggleHideSliderChance = viewModel::setHideSliderAndChance,
+                        onSaveBetSafetyLimits = viewModel::updateSafetySettings,
+                        onSetLossStreakSuggestion = viewModel::setLossStreakSuggestion,
                         onToggleTargetCooldown = viewModel::setTargetCooldownEnabled,
                         onToggleBelow80Cooldown = viewModel::setBelow80CooldownEnabled,
-                        onSelectCooldownHours = viewModel::setCooldownHours,
+                        onSetCooldownDuration = viewModel::setCooldownDuration,
                         onTakeBreakNow = viewModel::takeBreakNow,
                         onResetReferenceBalance = viewModel::resetReferenceBalanceToCurrent,
                         onResetDailyWeeklyNet = viewModel::resetDailyWeeklyNet,
@@ -268,11 +345,13 @@ fun DiceBotApp(
                         onUpdateResetSeedRules = viewModel::updateResetSeedRules,
                         onUpdateBotSpeedConfig = viewModel::updateBotSpeedConfig,
                         onUpdateZigZagRules = viewModel::updateZigZagRules,
+                        onToggleFloatingHud = toggleFloatingHudWithPermission,
                         onUpdateFeedbackAndHud = viewModel::updateFeedbackAndHud,
-                        onUpdateBackgroundRun = { bgEnabled, keepAwake ->
-                            if (bgEnabled) ensureNotificationPermissionIfNeeded()
-                            viewModel.updateBackgroundRunConfig(bgEnabled, keepAwake)
+                        onUpdateBackgroundRun = { bgEnabled, keepAwake, alwaysKeepAlive ->
+                            if (bgEnabled || alwaysKeepAlive) ensureNotificationPermissionIfNeeded()
+                            viewModel.updateBackgroundRunConfig(bgEnabled, keepAwake, alwaysKeepAlive)
                         },
+                        onRequestOverlayPermission = requestOverlayPermission,
                         onLaunchAmoledSaver = { viewModel.setAmoledSaverActive(true) },
                         onSaveWebhookAlerts = viewModel::saveWebhookAlerts,
                         onTestWebhookAlerts = viewModel::testWebhookAlerts,
@@ -294,10 +373,11 @@ fun DiceBotApp(
                                 onToggleDarkMode = viewModel::setDarkMode,
                                 onToggleShowInr = viewModel::setShowInr,
                                 onToggleShowUsd = viewModel::setShowUsd,
-                                onToggleHideHistory = viewModel::setHideHistoryTab,
-                                onToggleHideScript = viewModel::setHideScriptTab,
-                                onSaveSafetySettings = viewModel::updateSafetySettings,
-                                onCloseDrawer = { scope.launch { leftDrawerState.close() } },
+                                onToggleHideSliderChance = viewModel::setHideSliderAndChance,
+                                onToggleBigMultiplierSuggestion = viewModel::setBigMultiplierSuggestionEnabled,
+                                onToggleMiniAiAgent = viewModel::setMiniAiAgentEnabled,
+                                onToggleFloatingHud = toggleFloatingHudWithPermission,
+                                onToggleTabHidden = viewModel::setTabHidden,
                                 drawerWidth = leftDrawerWidth,
                             )
                         },
@@ -320,16 +400,7 @@ fun DiceBotApp(
                                     onOpenLeftDrawer = { scope.launch { leftDrawerState.open() } },
                                     onOpenSiteLogin = { openRightDrawerAt(RightDrawerSection.SITE_API) },
                                     onLaunchAmoledSaver = { viewModel.setAmoledSaverActive(true) },
-                                    onToggleFloatingHud = {
-                                        viewModel.updateFeedbackAndHud(
-                                            tiltWarnLosses = settings.tiltWarnLosses,
-                                            hapticEnabled = settings.hapticFeedbackEnabled,
-                                            audibleAlert = settings.audibleAlertOnStop,
-                                            floatingHudEnabled = !settings.floatingHudEnabled,
-                                            floatingHudOpacity = settings.floatingHudOpacity,
-                                            floatingHudMinimized = settings.floatingHudMinimized,
-                                        )
-                                    },
+                                    onToggleFloatingHud = { toggleFloatingHudWithPermission(!settings.floatingHudEnabled) },
                                     onOpenRightSafetyDrawer = { openRightDrawerAt(RightDrawerSection.SAFETY) },
                                     onToggleDarkMode = { viewModel.setDarkMode(!settings.isDarkMode) },
                                     onEmergencyStop = { viewModel.stopAllRunners("All active runs stopped") },
@@ -339,8 +410,7 @@ fun DiceBotApp(
                                 if (!isExpandedScreen) {
                                     CompactBottomNavBar(
                                         selectedTab = uiState.selectedTab,
-                                        hideScriptTab = settings.hideScriptTab,
-                                        hideHistoryTab = settings.hideHistoryTab,
+                                        hiddenTabs = settings.hiddenTabs,
                                         onSelectTab = viewModel::selectTab,
                                     )
                                 }
@@ -354,8 +424,7 @@ fun DiceBotApp(
                                 if (isExpandedScreen) {
                                     AdaptiveNavigationRail(
                                         selectedTab = uiState.selectedTab,
-                                        hideScriptTab = settings.hideScriptTab,
-                                        hideHistoryTab = settings.hideHistoryTab,
+                                        hiddenTabs = settings.hiddenTabs,
                                         onSelectTab = viewModel::selectTab,
                                     )
                                 }
@@ -393,6 +462,9 @@ fun DiceBotApp(
                                                 stats = uiState.statsFor(BetMode.MANUAL),
                                                 isPlayBlocked = uiState.playBlockStatus.isBlocked,
                                                 manualCooldownRemainingMs = uiState.manualCooldownRemainingMs,
+                                                bigMultiplierState = uiState.bigMultiplierState,
+                                                miniAiAdvice = uiState.miniAiAdvice,
+                                                anyRunning = anyRunning,
                                                 onOpenBalanceDialog = { showBalanceDialog = true },
                                                 onOpenClientSeedDialog = { showSeedDialog = true },
                                                 onToggleHideSliderChance = { viewModel.setHideSliderAndChance(!settings.hideSliderAndChance) },
@@ -408,78 +480,96 @@ fun DiceBotApp(
                                                 onHalfBet = viewModel::halveManualBet,
                                                 onDoubleBet = viewModel::doubleManualBet,
                                                 onPlaceBet = { viewModel.placeManualBet() },
+                                                onStopRun = { viewModel.stopAllRunners("Stopped by Offline Mini AI Agent") },
+                                                onTakeBreak = viewModel::takeBreakNow,
+                                                onApplyBigMultiplier = viewModel::applyBigMultiplierSuggestion,
+                                                onUpdateTrackedMultipliers = viewModel::updateTrackedMultipliers,
+                                                onResetBigMultiplierDroughts = viewModel::resetBigMultiplierDroughts,
                                             )
 
-                                        DiceTab.AUTO -> AutoScreen(
-                                            settings = settings,
-                                            rate = activeRate,
-                                            state = uiState.auto,
-                                            stats = uiState.statsFor(BetMode.AUTO),
-                                            isPlayBlocked = uiState.playBlockStatus.isBlocked,
-                                            onOpenBalanceDialog = { showBalanceDialog = true },
-                                            onOpenClientSeedDialog = { showSeedDialog = true },
-                                            onToggleHideSliderChance = { viewModel.setHideSliderAndChance(!settings.hideSliderAndChance) },
-                                            onApplyBalancePercent = viewModel::applyAutoBalancePercent,
-                                            onUpdateAutoState = viewModel::updateAutoState,
-                                            onResetStats = { viewModel.resetModeStats(BetMode.AUTO) },
-                                            onToggleAutobet = viewModel::toggleAutobet,
-                                        )
+                                            DiceTab.AUTO -> AutoScreen(
+                                                settings = settings,
+                                                rate = activeRate,
+                                                state = uiState.auto,
+                                                stats = uiState.statsFor(BetMode.AUTO),
+                                                isPlayBlocked = uiState.playBlockStatus.isBlocked,
+                                                bigMultiplierState = uiState.bigMultiplierState,
+                                                miniAiAdvice = uiState.miniAiAdvice,
+                                                anyRunning = anyRunning,
+                                                onOpenBalanceDialog = { showBalanceDialog = true },
+                                                onOpenClientSeedDialog = { showSeedDialog = true },
+                                                onToggleHideSliderChance = { viewModel.setHideSliderAndChance(!settings.hideSliderAndChance) },
+                                                onApplyBalancePercent = viewModel::applyAutoBalancePercent,
+                                                onUpdateAutoState = viewModel::updateAutoState,
+                                                onResetStats = { viewModel.resetModeStats(BetMode.AUTO) },
+                                                onToggleAutobet = viewModel::toggleAutobet,
+                                                onStopRun = { viewModel.stopAllRunners("Stopped by Offline Mini AI Agent") },
+                                                onTakeBreak = viewModel::takeBreakNow,
+                                                onApplyBigMultiplier = viewModel::applyBigMultiplierSuggestion,
+                                                onUpdateTrackedMultipliers = viewModel::updateTrackedMultipliers,
+                                                onResetBigMultiplierDroughts = viewModel::resetBigMultiplierDroughts,
+                                            )
 
-                                        DiceTab.BOT -> BotScreen(
-                                            settings = settings,
-                                            rate = activeRate,
-                                            state = uiState.bot,
-                                            stats = uiState.statsFor(BetMode.BOT),
-                                            isPlayBlocked = uiState.playBlockStatus.isBlocked,
-                                            resetSeedRules = uiState.resetSeedRules,
-                                            botSpeedConfig = uiState.botSpeedConfig,
-                                            zigZagRules = uiState.zigZagRules,
-                                            onOpenBalanceDialog = { showBalanceDialog = true },
-                                            onOpenClientSeedDialog = { showSeedDialog = true },
-                                            onApplyBalancePercent = viewModel::applyBotBalancePercent,
-                                            onUpdateBotState = viewModel::updateBotState,
-                                            onUpdateResetSeedRules = viewModel::updateResetSeedRules,
-                                            onUpdateBotSpeedConfig = viewModel::updateBotSpeedConfig,
-                                            onUpdateZigZagRules = viewModel::updateZigZagRules,
-                                            onToggleGraph = viewModel::toggleBotGraph,
-                                            onResetStats = { viewModel.resetModeStats(BetMode.BOT) },
-                                            onToggleBot = viewModel::toggleBotRunner,
-                                        )
+                                            DiceTab.BOT -> BotScreen(
+                                                settings = settings,
+                                                rate = activeRate,
+                                                state = uiState.bot,
+                                                stats = uiState.statsFor(BetMode.BOT),
+                                                isPlayBlocked = uiState.playBlockStatus.isBlocked,
+                                                resetSeedRules = uiState.resetSeedRules,
+                                                botSpeedConfig = uiState.botSpeedConfig,
+                                                zigZagRules = uiState.zigZagRules,
+                                                bigMultiplierState = uiState.bigMultiplierState,
+                                                miniAiAdvice = uiState.miniAiAdvice,
+                                                anyRunning = anyRunning,
+                                                onOpenBalanceDialog = { showBalanceDialog = true },
+                                                onOpenClientSeedDialog = { showSeedDialog = true },
+                                                onApplyBalancePercent = viewModel::applyBotBalancePercent,
+                                                onUpdateBotState = viewModel::updateBotState,
+                                                onUpdateResetSeedRules = viewModel::updateResetSeedRules,
+                                                onUpdateBotSpeedConfig = viewModel::updateBotSpeedConfig,
+                                                onUpdateZigZagRules = viewModel::updateZigZagRules,
+                                                onToggleGraph = viewModel::toggleBotGraph,
+                                                onResetStats = { viewModel.resetModeStats(BetMode.BOT) },
+                                                onToggleBot = viewModel::toggleBotRunner,
+                                                onStopRun = { viewModel.stopAllRunners("Stopped by Offline Mini AI Agent") },
+                                                onTakeBreak = viewModel::takeBreakNow,
+                                                onApplyBigMultiplier = viewModel::applyBigMultiplierSuggestion,
+                                                onUpdateTrackedMultipliers = viewModel::updateTrackedMultipliers,
+                                                onResetBigMultiplierDroughts = viewModel::resetBigMultiplierDroughts,
+                                            )
 
-                                        DiceTab.SCRIPT -> ScriptScreen(
-                                            settings = settings,
-                                            rate = activeRate,
-                                            state = uiState.script,
-                                            stats = uiState.statsFor(BetMode.SCRIPT),
-                                            isPlayBlocked = uiState.playBlockStatus.isBlocked,
-                                            savedScripts = savedScripts,
-                                            onOpenBalanceDialog = { showBalanceDialog = true },
-                                            onOpenClientSeedDialog = { showSeedDialog = true },
-                                            onToggleGraph = viewModel::toggleScriptGraph,
-                                            onResetStats = { viewModel.resetModeStats(BetMode.SCRIPT) },
-                                            onLoadScript = viewModel::loadSavedScript,
-                                            onNameChange = viewModel::updateScriptName,
-                                            onCodeChange = viewModel::updateScriptCode,
-                                            onSaveScript = viewModel::saveCurrentScript,
-                                            onToggleRun = viewModel::toggleScriptRunner,
-                                        )
+                                            DiceTab.SCRIPT -> ScriptScreen(
+                                                settings = settings,
+                                                rate = activeRate,
+                                                state = uiState.script,
+                                                stats = uiState.statsFor(BetMode.SCRIPT),
+                                                isPlayBlocked = uiState.playBlockStatus.isBlocked,
+                                                savedScripts = savedScripts,
+                                                onOpenBalanceDialog = { showBalanceDialog = true },
+                                                onOpenClientSeedDialog = { showSeedDialog = true },
+                                                onToggleGraph = viewModel::toggleScriptGraph,
+                                                onResetStats = { viewModel.resetModeStats(BetMode.SCRIPT) },
+                                                onLoadScript = viewModel::loadSavedScript,
+                                                onNameChange = viewModel::updateScriptName,
+                                                onCodeChange = viewModel::updateScriptCode,
+                                                onSaveScript = viewModel::saveCurrentScript,
+                                                onToggleRun = viewModel::toggleScriptRunner,
+                                            )
 
-                                        DiceTab.STRATEGY -> StrategyScreen(
-                                            strategies = strategies,
-                                            activeBettingSystem = settings.activeBettingSystem,
-                                            advancedRecovery = uiState.advancedRecovery,
-                                            isRunningStressTest = uiState.isRunningStressTest,
-                                            stressTestResult = uiState.stressTestResult,
-                                            houseEdgePercent = settings.houseEdgePercent,
-                                            coinSymbol = settings.selectedCoin.symbol,
-                                            onSelectBettingSystem = viewModel::setActiveBettingSystem,
-                                            onUpdateAdvancedRecovery = viewModel::updateAdvancedRecovery,
-                                            onRunStressTest10000 = viewModel::runStressTest10000,
-                                            onApplyToAuto = viewModel::applyStrategyToAuto,
-                                            onApplyToBot = viewModel::applyStrategyToBot,
-                                            onSaveStrategy = viewModel::saveStrategy,
-                                            onDeleteStrategy = viewModel::deleteStrategy,
-                                        )
+                                            DiceTab.STRATEGY -> StrategyScreen(
+                                                strategies = strategies,
+                                                activeBettingSystem = settings.activeBettingSystem,
+                                                advancedRecovery = uiState.advancedRecovery,
+                                                houseEdgePercent = settings.houseEdgePercent,
+                                                coinSymbol = settings.selectedCoin.symbol,
+                                                onSelectBettingSystem = viewModel::setActiveBettingSystem,
+                                                onUpdateAdvancedRecovery = viewModel::updateAdvancedRecovery,
+                                                onApplyToAuto = viewModel::applyStrategyToAuto,
+                                                onApplyToBot = viewModel::applyStrategyToBot,
+                                                onSaveStrategy = viewModel::saveStrategy,
+                                                onDeleteStrategy = viewModel::deleteStrategy,
+                                            )
 
                                         DiceTab.VERIFY -> VerifyScreen(
                                             seedState = uiState.seedState,
@@ -504,8 +594,8 @@ fun DiceBotApp(
             }
         }
 
-        // In-App Draggable Floating Mini-HUD when enabled
-        if (settings.floatingHudEnabled && !uiState.isAppLocked && !uiState.isAmoledSaverActive) {
+        // In-App Draggable Floating Mini-HUD fallback (shown only if system overlay is not active)
+        if (settings.floatingHudEnabled && !isSystemOverlayRunning && !uiState.isAppLocked && !uiState.isAmoledSaverActive) {
             FloatingMiniHud(
                 balance = settings.balance,
                 coinSymbol = settings.selectedCoin.symbol,
