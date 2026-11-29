@@ -20,6 +20,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -85,9 +87,9 @@ object FloatingHudOverlayBridge {
 }
 
 /**
- * True system-wide Foreground Floating Mini-HUD Overlay Service using Android WindowManager
+ * System-wide Foreground Floating Icon & Mini-HUD Overlay Service using Android WindowManager
  * (`TYPE_APPLICATION_OVERLAY` on API 26+) and `specialUse` Foreground Service so the draggable
- * HUD stays alive and floats over ANY Android app even when DiceBot is switched to the background.
+ * DiceBot Floating Icon and expandable Mini-HUD stay alive over ANY Android app.
  */
 class FloatingHudOverlayService : Service() {
 
@@ -96,9 +98,13 @@ class FloatingHudOverlayService : Service() {
     private var rootView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isMinimized = false
+    private var lastAppliedStartMinimized: Boolean? = null
 
     private var expandedPanel: LinearLayout? = null
-    private var bubbleButton: TextView? = null
+    private var bubbleContainer: FrameLayout? = null
+    private var bubbleRingBackground: GradientDrawable? = null
+    private var bubbleBadgeText: TextView? = null
+    private var bubbleBadgeBg: GradientDrawable? = null
     private var titleText: TextView? = null
     private var balanceValueText: TextView? = null
     private var profitValueText: TextView? = null
@@ -118,7 +124,9 @@ class FloatingHudOverlayService : Service() {
             return
         }
 
-        isMinimized = FloatingHudOverlayBridge.snapshot.value.startMinimized
+        val initialSnap = FloatingHudOverlayBridge.snapshot.value
+        isMinimized = initialSnap.startMinimized
+        lastAppliedStartMinimized = initialSnap.startMinimized
         setupOverlayWindow()
 
         serviceScope.launch {
@@ -143,7 +151,9 @@ class FloatingHudOverlayService : Service() {
 
         promoteToForeground()
         if (rootView == null) {
-            isMinimized = FloatingHudOverlayBridge.snapshot.value.startMinimized
+            val snap = FloatingHudOverlayBridge.snapshot.value
+            isMinimized = snap.startMinimized
+            lastAppliedStartMinimized = snap.startMinimized
             setupOverlayWindow()
         } else {
             bindSnapshot(FloatingHudOverlayBridge.snapshot.value)
@@ -186,7 +196,7 @@ class FloatingHudOverlayService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("DiceBot Floating Mini-HUD Active")
+            .setContentTitle("DiceBot Floating Icon & HUD Active")
             .setContentText("Floating over apps • Tap to open DiceBot")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -207,7 +217,7 @@ class FloatingHudOverlayService : Service() {
                     "DiceBot Floating Mini-HUD",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "Keeps the Floating Mini-HUD visible over other apps."
+                    description = "Keeps the Floating Icon & Mini-HUD visible over other apps."
                     setShowBadge(false)
                 }
                 manager.createNotificationChannel(channel)
@@ -227,6 +237,10 @@ class FloatingHudOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        val prefs = getSharedPreferences(PREFS_OVERLAY_POS, MODE_PRIVATE)
+        val savedX = prefs.getInt(KEY_POS_X, dp(16))
+        val savedY = prefs.getInt(KEY_POS_Y, dp(140))
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -237,8 +251,8 @@ class FloatingHudOverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
-            y = dp(140)
+            x = savedX
+            y = savedY
         }
         layoutParams = params
 
@@ -246,23 +260,70 @@ class FloatingHudOverlayService : Service() {
             orientation = LinearLayout.VERTICAL
         }
 
-        // Minimized circular bubble
-        val bubble = TextView(this).apply {
+        // System-wide Floating DiceBot Icon Bubble (shows over any app, tap to expand Mini-HUD)
+        val ringBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#F2141E27"))
+            setStroke(dp(2.5f), Color.parseColor("#1475E1"))
+        }
+        bubbleRingBackground = ringBg
+
+        val bubbleFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
+            elevation = dp(8).toFloat()
+        }
+
+        val iconCircle = FrameLayout(this).apply {
+            background = ringBg
+            layoutParams = FrameLayout.LayoutParams(dp(54), dp(54), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+        }
+
+        val logoCircleBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+        }
+        val logoView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_dicebot_logo)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = logoCircleBg
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            contentDescription = "DiceBot Floating Icon"
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        iconCircle.addView(logoView)
+        bubbleFrame.addView(iconCircle)
+
+        val badgeBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.parseColor("#1475E1"))
+            setStroke(dp(1), Color.parseColor("#E0FFFFFF"))
+        }
+        bubbleBadgeBg = badgeBg
+
+        val badgeTv = TextView(this).apply {
             text = "HUD"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             setTypeface(Typeface.DEFAULT_BOLD, Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#1475E1"))
-                setStroke(dp(1), Color.parseColor("#60FFFFFF"))
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(54), dp(54))
+            setPadding(dp(5), dp(1), dp(5), dp(1))
+            background = badgeBg
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+            )
         }
-        bubbleButton = bubble
+        bubbleBadgeText = badgeTv
+        bubbleFrame.addView(badgeTv)
+        bubbleContainer = bubbleFrame
 
-        // Expanded floating HUD card
+        // Expanded Floating Mini-HUD card
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -270,16 +331,29 @@ class FloatingHudOverlayService : Service() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(14).toFloat()
                 setColor(Color.parseColor("#F0141E27"))
-                setStroke(dp(1), Color.parseColor("#1475E1"))
+                setStroke(dp(1.5f), Color.parseColor("#1475E1"))
             }
-            layoutParams = LinearLayout.LayoutParams(dp(224), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(228), LinearLayout.LayoutParams.WRAP_CONTENT)
+            elevation = dp(10).toFloat()
         }
         expandedPanel = card
 
-        // Header row: Title + Open App + Minimize + Close
+        // Header row: Logo + Title + Open App + Minimize to Floating Icon + Close
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+        }
+        val miniLogo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_dicebot_logo)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            val lp = LinearLayout.LayoutParams(dp(20), dp(20))
+            lp.marginEnd = dp(6)
+            layoutParams = lp
         }
         val titleTv = TextView(this).apply {
             text = "DiceBot HUD"
@@ -308,6 +382,7 @@ class FloatingHudOverlayService : Service() {
             stopServiceCleanly()
         }
 
+        headerRow.addView(miniLogo)
         headerRow.addView(titleTv)
         headerRow.addView(openBtn)
         headerRow.addView(minBtn)
@@ -377,17 +452,18 @@ class FloatingHudOverlayService : Service() {
         footerRow.addView(actBtn)
         card.addView(footerRow)
 
-        container.addView(bubble)
+        container.addView(bubbleFrame)
         container.addView(card)
 
-        // Attach drag listener to both bubble (tap expands, drag moves) and card
-        attachDragHandler(bubble, onTap = {
+        // Attach drag listener to both floating icon bubble (tap expands, drag moves) and expanded card
+        attachDragHandler(bubbleFrame, onTap = {
             isMinimized = false
             applyMinimizedVisibility()
         })
         attachDragHandler(card, onTap = null)
 
         rootView = container
+        clampPositionToScreen(params)
         applyMinimizedVisibility()
         bindSnapshot(FloatingHudOverlayBridge.snapshot.value)
 
@@ -422,9 +498,10 @@ class FloatingHudOverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - initTouchX).toInt()
                     val dy = (event.rawY - initTouchY).toInt()
-                    if (abs(dx) > 6 || abs(dy) > 6) moved = true
+                    if (abs(dx) > 8 || abs(dy) > 8) moved = true
                     lp.x = initX + dx
                     lp.y = initY + dy
+                    clampPositionToScreen(lp)
                     try {
                         rootView?.let { windowManager?.updateViewLayout(it, lp) }
                     } catch (_: Exception) {
@@ -432,7 +509,11 @@ class FloatingHudOverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) onTap?.invoke()
+                    if (moved) {
+                        savePosition(lp.x, lp.y)
+                    } else {
+                        onTap?.invoke()
+                    }
                     true
                 }
                 else -> false
@@ -440,17 +521,70 @@ class FloatingHudOverlayService : Service() {
         }
     }
 
+    private fun clampPositionToScreen(lp: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val viewW = if (isMinimized) dp(58) else dp(228)
+        val viewH = if (isMinimized) dp(58) else dp(136)
+        val maxX = (dm.widthPixels - viewW).coerceAtLeast(0)
+        val maxY = (dm.heightPixels - viewH).coerceAtLeast(dp(24))
+        lp.x = lp.x.coerceIn(0, maxX)
+        lp.y = lp.y.coerceIn(dp(24), maxY)
+    }
+
+    private fun savePosition(x: Int, y: Int) {
+        try {
+            getSharedPreferences(PREFS_OVERLAY_POS, MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_POS_X, x)
+                .putInt(KEY_POS_Y, y)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
     private fun applyMinimizedVisibility() {
-        bubbleButton?.visibility = if (isMinimized) View.VISIBLE else View.GONE
+        bubbleContainer?.visibility = if (isMinimized) View.VISIBLE else View.GONE
         expandedPanel?.visibility = if (isMinimized) View.GONE else View.VISIBLE
+        val lp = layoutParams
+        val root = rootView
+        if (lp != null && root != null && root.isAttachedToWindow) {
+            clampPositionToScreen(lp)
+            try {
+                windowManager?.updateViewLayout(root, lp)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun bindSnapshot(snap: HudOverlaySnapshot) {
+        if (lastAppliedStartMinimized != snap.startMinimized) {
+            lastAppliedStartMinimized = snap.startMinimized
+            isMinimized = snap.startMinimized
+            applyMinimizedVisibility()
+        }
+
         rootView?.alpha = snap.opacity.coerceIn(0.45f, 1.0f)
-        bubbleButton?.text = if (snap.anyRunning) "RUN" else "HUD"
-        (bubbleButton?.background as? GradientDrawable)?.setColor(
-            Color.parseColor(if (snap.anyRunning) "#00C853" else "#1475E1"),
+
+        val ringColor = when {
+            snap.anyRunning -> Color.parseColor("#00E701")
+            snap.isPlayBlocked -> Color.parseColor("#F59E0B")
+            else -> Color.parseColor("#1475E1")
+        }
+        bubbleRingBackground?.setStroke(dp(2.5f), ringColor)
+        bubbleBadgeBg?.setColor(
+            when {
+                snap.anyRunning -> Color.parseColor("#00C853")
+                snap.isPlayBlocked -> Color.parseColor("#D97706")
+                else -> Color.parseColor("#1475E1")
+            },
         )
+        bubbleBadgeText?.text = when {
+            snap.anyRunning -> "RUN"
+            snap.isPlayBlocked -> "LOCK"
+            snap.lastRollText != "--" -> snap.lastRollText
+            else -> "HUD"
+        }
+
         titleText?.text = if (snap.anyRunning) "DiceBot • LIVE" else "DiceBot HUD"
         balanceValueText?.text = "${Formatters.crypto8(snap.balance)} ${snap.coinSymbol}"
         profitValueText?.text = Formatters.cryptoSigned8(snap.profit)
@@ -475,7 +609,7 @@ class FloatingHudOverlayService : Service() {
         return TextView(this).apply {
             text = label
             setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(Typeface.DEFAULT_BOLD, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(7), dp(3), dp(7), dp(3))
@@ -507,10 +641,12 @@ class FloatingHudOverlayService : Service() {
         }
     }
 
-    private fun dp(value: Int): Int {
+    private fun dp(value: Int): Int = dp(value.toFloat())
+
+    private fun dp(value: Float): Int {
         return TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
-            value.toFloat(),
+            value,
             resources.displayMetrics,
         ).toInt()
     }
@@ -537,6 +673,9 @@ class FloatingHudOverlayService : Service() {
     companion object {
         private const val CHANNEL_ID = "dicebot_floating_hud_channel"
         private const val NOTIFICATION_ID = 4202
+        private const val PREFS_OVERLAY_POS = "dicebot_overlay_pos"
+        private const val KEY_POS_X = "pos_x"
+        private const val KEY_POS_Y = "pos_y"
         private const val ACTION_START_HUD = "com.example.action.START_FLOATING_HUD"
         private const val ACTION_STOP_HUD = "com.example.action.STOP_FLOATING_HUD"
         private const val ACTION_CLOSE_FROM_NOTIFICATION = "com.example.action.CLOSE_HUD_FROM_NOTIF"
@@ -546,6 +685,16 @@ class FloatingHudOverlayService : Service() {
                 Settings.canDrawOverlays(context)
             } else {
                 true
+            }
+        }
+
+        fun clearSavedPosition(context: Context) {
+            try {
+                context.getSharedPreferences(PREFS_OVERLAY_POS, MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply()
+            } catch (_: Exception) {
             }
         }
 

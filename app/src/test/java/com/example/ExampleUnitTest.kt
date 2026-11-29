@@ -561,4 +561,154 @@ class ExampleUnitTest {
         assertTrue(sTabs.isTabHidden(DiceTab.BOT))
         assertFalse(sTabs.isTabHidden(DiceTab.MANUAL))
     }
+
+    @Test
+    fun strategyShareCodec_roundTripsAndExtractsFromDiscordAndTelegram() {
+        val blocks = listOf(
+            StrategyConditionBlock(
+                id = 1L,
+                mode = ConditionMode.BET,
+                betTrigger = BetConditionTrigger.EVERY_STREAK_OF,
+                betCountValue = 2,
+                betTarget = BetConditionTarget.LOSSES,
+                action = StrategyConditionAction.INCREASE_BET_AMOUNT,
+                actionValue = 75.0,
+            ),
+            StrategyConditionBlock(
+                id = 2L,
+                mode = ConditionMode.PROFIT,
+                profitMetric = ProfitConditionMetric.PROFIT,
+                profitComparator = ProfitConditionComparator.GREATER_OR_EQUAL,
+                profitThresholdValue = 5.0,
+                action = StrategyConditionAction.STOP_AUTOBET,
+            ),
+        )
+        val original = StrategyEntity(
+            id = 42L,
+            name = "Discord Sniper 10x",
+            description = "Tracks 10x with 2-loss ramp and +5 stop",
+            winChance = 9.9,
+            isRollOver = true,
+            baseBetPercent = 0.5,
+            onWinReset = true,
+            onWinIncreasePercent = 0.0,
+            onLossReset = false,
+            onLossIncreasePercent = 75.0,
+            switchOnLossStreak = 4,
+            stopOnProfit = 5.0,
+            stopOnLoss = 10.0,
+            isCustom = true,
+            bettingSystem = BettingSystemType.DALEMBERT.name,
+            maxBetCap = 2.5,
+            resetSeedEveryBets = 250,
+            maxConsecutiveLossesStop = 12,
+            targetBetsCount = 1000,
+            betsPerSecond = 6f,
+            conditionsJson = StrategyConditionEngine.serialize(blocks),
+        )
+
+        val code = com.example.engine.StrategyShareCodec.encode(original)
+        assertTrue(code.startsWith(com.example.engine.StrategyShareCodec.PREFIX))
+
+        // Extract directly from a formatted Discord Markdown message
+        val discordMsg = com.example.engine.StrategyShareCodec.buildDiscordMessage(original, 1.0, "USDT")
+        assertTrue(discordMsg.contains("```"))
+        val fromDiscord = com.example.engine.StrategyShareCodec.decode(discordMsg).getOrThrow()
+        assertEquals(0L, fromDiscord.id)
+        assertTrue(fromDiscord.isCustom)
+        assertEquals("Discord Sniper 10x", fromDiscord.name)
+        assertEquals(9.9, fromDiscord.winChance, 0.001)
+        assertEquals(BettingSystemType.DALEMBERT.name, fromDiscord.bettingSystem)
+        assertEquals(2, StrategyConditionEngine.deserialize(fromDiscord.conditionsJson).size)
+
+        // Extract directly from a formatted Telegram message
+        val tgMsg = com.example.engine.StrategyShareCodec.buildTelegramMessage(original, 1.0, "USDT")
+        val fromTelegram = com.example.engine.StrategyShareCodec.decode(tgMsg).getOrThrow()
+        assertEquals(original.name, fromTelegram.name)
+        assertEquals(original.resetSeedEveryBets, fromTelegram.resetSeedEveryBets)
+
+        // Corrupted or blank inputs fail gracefully
+        assertTrue(com.example.engine.StrategyShareCodec.decode("hello world").isFailure)
+        assertTrue(com.example.engine.StrategyShareCodec.decode("DICEBOT1:not_valid_deflate_payload").isFailure)
+    }
+
+    @Test
+    fun persistedPlayStateCodec_roundTripsBetAdvancedAndStopLimits() {
+        val original = com.example.viewmodel.DiceBotUiState(
+            selectedTab = com.example.data.DiceTab.AUTO,
+            manual = com.example.viewmodel.ManualBetState(
+                winChance = 25.0,
+                isRollOver = false,
+                betAmountText = "0.12500000",
+                betPercentText = "2.5",
+                targetProfitText = "15.00000000",
+                showGraph = false,
+            ),
+            auto = com.example.viewmodel.AutoBetState(
+                winChance = 33.0,
+                isRollOver = false,
+                betAmountText = "0.05000000",
+                betPercentText = "1.2",
+                targetProfitText = "8.50000000",
+                numberOfBetsText = "250",
+                advancedEnabled = false,
+                onWinReset = false,
+                onWinIncreaseText = "15",
+                onLossReset = false,
+                onLossIncreaseText = "65",
+                stopOnProfitText = "12.50000000",
+                stopOnLossText = "30.00000000",
+                isRunning = true,
+                betsPlacedInRun = 19,
+                showGraph = true,
+                activeStrategyName = "Saved Auto Strat",
+            ),
+            bot = com.example.viewmodel.BotControlState(
+                activeStrategyName = "Custom Bot",
+                winChance = 10.0,
+                isRollOver = true,
+                baseBetText = "0.00200000",
+                stopOnProfitText = "4.00000000",
+                stopOnLossText = "9.00000000",
+                betsPerSecond = 12f,
+                isRunning = true,
+            ),
+            resetSeedRules = com.example.data.ResetSeedRules(afterBetsEnabled = true, afterBetsCount = 50),
+            botSpeedConfig = com.example.data.BotSpeedConfig(enabled = true, betsPerSecond = 3.5),
+            zigZagRules = com.example.data.ZigZagRules(afterLossesInRowEnabled = true, afterLossesInRowCount = 4),
+        )
+
+        val encoded = com.example.data.PersistedPlayStateCodec.encode(
+            com.example.data.PersistedPlayStateCodec.fromUiState(original),
+        )
+        val decoded = com.example.data.PersistedPlayStateCodec.decode(encoded)
+        assertNotNull(decoded)
+
+        val restored = com.example.data.PersistedPlayStateCodec.applyToUiState(
+            com.example.viewmodel.DiceBotUiState(),
+            decoded!!,
+        )
+
+        assertEquals(com.example.data.DiceTab.AUTO, restored.selectedTab)
+        assertEquals("0.12500000", restored.manual.betAmountText)
+        assertEquals("15.00000000", restored.manual.targetProfitText)
+        assertEquals(false, restored.manual.isRollOver)
+        assertEquals("0.05000000", restored.auto.betAmountText)
+        assertEquals(false, restored.auto.advancedEnabled)
+        assertEquals("12.50000000", restored.auto.stopOnProfitText)
+        assertEquals("30.00000000", restored.auto.stopOnLossText)
+        assertEquals("250", restored.auto.numberOfBetsText)
+        assertEquals("65", restored.auto.onLossIncreaseText)
+        assertEquals("Saved Auto Strat", restored.auto.activeStrategyName)
+        assertEquals("0.00200000", restored.bot.baseBetText)
+        assertEquals("4.00000000", restored.bot.stopOnProfitText)
+        assertEquals("9.00000000", restored.bot.stopOnLossText)
+        assertEquals(50, restored.resetSeedRules.afterBetsCount)
+        assertTrue(restored.botSpeedConfig.enabled)
+        assertEquals(4, restored.zigZagRules.afterLossesInRowCount)
+        // Transient running flags must always restore safely as stopped
+        assertFalse(restored.auto.isRunning)
+        assertFalse(restored.bot.isRunning)
+        assertEquals(0, restored.auto.betsPlacedInRun)
+    }
 }

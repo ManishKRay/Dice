@@ -522,10 +522,10 @@ internal fun BotRulesAndHudTabContent(
         }
     }
 
-    // 2. System-Wide Floating Mini-HUD (Floats Over Any App)
-    DrawerSectionCard(icon = Icons.Default.PictureInPictureAlt, title = "Floating Mini-HUD (Over Any App)") {
+    // 2. System-Wide Floating Icon & Mini-HUD (Floats Over Any App)
+    DrawerSectionCard(icon = Icons.Default.PictureInPictureAlt, title = "Floating Icon & Mini-HUD (Over Any App)") {
         DrawerSwitchRow(
-            title = "Floating Mini-HUD Overlay",
+            title = "Floating Icon & Mini-HUD Overlay",
             subtitle = if (canDrawOverApps) {
                 "Overlay permission granted • Floats over any Android app"
             } else {
@@ -566,8 +566,8 @@ internal fun BotRulesAndHudTabContent(
                 valueRange = 0.50f..1.0f,
             )
             DrawerSwitchRow(
-                title = "Start Minimized Bubble",
-                subtitle = "Collapse HUD into a small draggable circle",
+                title = "Start as Floating Icon",
+                subtitle = "Show draggable DiceBot floating icon (tap to expand Mini-HUD)",
                 checked = hudMinimized,
                 onCheckedChange = {
                     hudMinimized = it

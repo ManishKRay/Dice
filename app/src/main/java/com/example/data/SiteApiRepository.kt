@@ -644,6 +644,61 @@ class SiteApiRepository {
         if (results.isEmpty()) "Configure Webhook URL or Telegram Bot first" else results.joinToString(" • ")
     }
 
+    suspend fun postToDiscordWebhook(
+        webhookUrl: String,
+        message: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val safeUrl = normalizeHttpsUrl(webhookUrl)
+            ?: return@withContext Result.failure(IllegalArgumentException("Set a valid Discord Webhook URL in Alerts tab first"))
+        try {
+            val escaped = escapeJsonString(message)
+            val body = """{"content":"$escaped"}"""
+            val req = Request.Builder()
+                .url(safeUrl)
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    Result.success("Strategy posted to Discord")
+                } else {
+                    Result.failure(IllegalStateException("Discord Webhook HTTP ${resp.code}"))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Discord post failed: ${e.message ?: "network error"}"))
+        }
+    }
+
+    suspend fun postToTelegramBot(
+        telegramBotToken: String,
+        telegramChatId: String,
+        message: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val token = telegramBotToken.trim()
+        val chatId = telegramChatId.trim()
+        if (token.isEmpty() || chatId.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Set Telegram Bot Token & Chat ID in Alerts tab first"))
+        }
+        try {
+            val escapedChatId = escapeJsonString(chatId)
+            val escapedText = escapeJsonString(message)
+            val body = """{"chat_id":"$escapedChatId","text":"$escapedText","disable_web_page_preview":true}"""
+            val req = Request.Builder()
+                .url("https://api.telegram.org/bot$token/sendMessage")
+                .post(body.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    Result.success("Strategy sent to Telegram")
+                } else {
+                    Result.failure(IllegalStateException("Telegram Bot HTTP ${resp.code}"))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Telegram post failed: ${e.message ?: "network error"}"))
+        }
+    }
+
     fun normalizeHttpsUrl(raw: String): String? {
         val trimmed = raw.trim().trimEnd('/')
         if (trimmed.isEmpty()) return null

@@ -57,4 +57,9 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+
+    override fun onStop() {
+        viewModel.flushPersistedPlayState()
+        super.onStop()
+    }
 }

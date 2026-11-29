@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ExpandLess
@@ -31,12 +32,16 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NightlightRound
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TrendingDown
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +51,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -130,12 +136,15 @@ fun RightSafetyDrawerContent(
     onTestWebhookAlerts: (String, String, String) -> Unit,
     onExportConfigJson: () -> String,
     onImportConfigJson: (String) -> Unit,
+    onResetAppSettings: (clearSiteAndAlerts: Boolean) -> Unit,
     onCloseDrawer: () -> Unit,
     drawerWidth: Dp = 340.dp,
 ) {
     val extra = LocalDiceBotColors.current
     var allMinimized by remember { mutableStateOf(false) }
     var collapseEpoch by remember { mutableIntStateOf(0) }
+    var showResetDialog by remember { mutableStateOf(false) }
+    var alsoClearSiteAndAlerts by remember { mutableStateOf(false) }
 
     // Force LTR layout inside the RTL right-side drawer sheet
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -332,8 +341,112 @@ fun RightSafetyDrawerContent(
                         }
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Pinned bottom action bar: Reset App Settings (always visible in Top-Right Drawer)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            alsoClearSiteAndAlerts = false
+                            showResetDialog = true
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, extra.stopActionBg.copy(alpha = 0.75f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = extra.warningAccent,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .testTag("right_drawer_reset_app_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.RestartAlt,
+                            contentDescription = "Reset App Settings",
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Reset App Settings",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        )
+                    }
+                }
             }
         }
+    }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            title = {
+                Text(
+                    text = "Reset App Settings?",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "This resets all saved Manual, Auto, Bot, and Script settings (bet amount, Advanced toggle, stop profit/loss, chance, rules, guards, and display options) back to factory defaults.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Your saved strategies and bet history stay intact.",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = extra.profitSteady,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { alsoClearSiteAndAlerts = !alsoClearSiteAndAlerts }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = alsoClearSiteAndAlerts,
+                            onCheckedChange = { alsoClearSiteAndAlerts = it },
+                            modifier = Modifier.testTag("reset_also_clear_site_checkbox"),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Also clear Site API token & Discord/Telegram alerts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetDialog = false
+                        onResetAppSettings(alsoClearSiteAndAlerts)
+                        onCloseDrawer()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = extra.stopActionBg,
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier.testTag("confirm_reset_app_settings_button"),
+                ) {
+                    Text("Reset Settings", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 

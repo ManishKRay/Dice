@@ -26,9 +26,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Tune
@@ -60,6 +62,8 @@ import com.example.data.StrategyEntity
 import com.example.engine.ProvablyFairEngine
 import com.example.engine.StrategyConditionEngine
 import com.example.ui.components.CompactNumericInput
+import com.example.ui.components.ImportStrategyCodeDialog
+import com.example.ui.components.ShareStrategyCodeDialog
 import com.example.ui.components.StrategyConditionBuilderDialog
 import com.example.ui.theme.LocalDiceBotColors
 import com.example.ui.theme.MonoNumericStyle
@@ -73,17 +77,25 @@ fun StrategyScreen(
     advancedRecovery: AdvancedRecoveryConfig,
     houseEdgePercent: Double,
     coinSymbol: String,
+    hasDiscordWebhook: Boolean,
+    hasTelegramBot: Boolean,
     onSelectBettingSystem: (BettingSystemType) -> Unit,
     onUpdateAdvancedRecovery: ((AdvancedRecoveryConfig) -> AdvancedRecoveryConfig) -> Unit,
     onApplyToAuto: (StrategyEntity) -> Unit,
     onApplyToBot: (StrategyEntity) -> Unit,
     onSaveStrategy: (StrategyEntity) -> Unit,
     onDeleteStrategy: (Long) -> Unit,
+    onImportStrategy: (StrategyEntity) -> Unit,
+    onPostStrategyToDiscord: (StrategyEntity) -> Unit,
+    onPostStrategyToTelegram: (StrategyEntity) -> Unit,
+    onOpenAlertsSetup: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingStrategy by remember { mutableStateOf<StrategyEntity?>(null) }
+    var sharingStrategy by remember { mutableStateOf<StrategyEntity?>(null) }
+    var showImportDialog by remember { mutableStateOf(false) }
     var recoveryExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -111,20 +123,38 @@ fun StrategyScreen(
                         color = extra.mutedText,
                     )
                 }
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        editingStrategy = null
-                        showCreateDialog = true
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .height(40.dp)
-                        .testTag("strategy_create_button"),
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("New", fontWeight = FontWeight.Bold)
+                    OutlinedButton(
+                        onClick = { showImportDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("strategy_import_button"),
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = "Import strategy code", modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                    Button(
+                        onClick = {
+                            editingStrategy = null
+                            showCreateDialog = true
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("strategy_create_button"),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("New", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                    }
                 }
             }
         }
@@ -443,6 +473,19 @@ fun StrategyScreen(
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
+                                onClick = { sharingStrategy = strategy },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("strategy_share_${strategy.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share strategy code to Discord or Telegram",
+                                    tint = extra.profitSteady,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
                                 onClick = {
                                     editingStrategy = if (strategy.isCustom) {
                                         strategy
@@ -581,6 +624,32 @@ fun StrategyScreen(
                 showCreateDialog = false
                 editingStrategy = null
             },
+        )
+    }
+
+    sharingStrategy?.let { toShare ->
+        ShareStrategyCodeDialog(
+            strategy = toShare,
+            houseEdgePercent = houseEdgePercent,
+            coinSymbol = coinSymbol,
+            hasDiscordWebhook = hasDiscordWebhook,
+            hasTelegramBot = hasTelegramBot,
+            onPostToDiscordWebhook = onPostStrategyToDiscord,
+            onPostToTelegramBot = onPostStrategyToTelegram,
+            onOpenAlertsSetup = onOpenAlertsSetup,
+            onDismiss = { sharingStrategy = null },
+        )
+    }
+
+    if (showImportDialog) {
+        ImportStrategyCodeDialog(
+            houseEdgePercent = houseEdgePercent,
+            coinSymbol = coinSymbol,
+            onImport = { imported ->
+                onImportStrategy(imported)
+                showImportDialog = false
+            },
+            onDismiss = { showImportDialog = false },
         )
     }
 }

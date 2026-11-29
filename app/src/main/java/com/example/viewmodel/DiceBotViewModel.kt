@@ -16,6 +16,7 @@ import com.example.data.DiceTab
 import com.example.data.ExchangeRateRepository
 import com.example.data.Formatters
 import com.example.data.ModeStats
+import com.example.data.PersistedPlayStateCodec
 import com.example.data.ResetSeedRules
 import com.example.data.RollOutcome
 import com.example.data.SavedScriptEntity
@@ -52,6 +53,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -98,9 +103,12 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     private var lastLiveBetSyncMs = 0L
     private var isSyncingSiteNow = false
     private var initialSiteSyncAttempted = false
+    @Volatile private var playStateRestored = false
+    @Volatile private var isResettingAppSettings = false
 
     init {
         viewModelScope.launch { settingsStore.clearLegacyDemoBalanceIfNeeded() }
+        restoreAndObservePersistedPlayState()
         seedInitialRoomPresets()
         refreshExchangeRates()
         observeSettingsAndSafety()
@@ -108,6 +116,48 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         startAutoRefreshLoop()
         observeBackgroundStopRequests()
         observeFloatingHudActions()
+    }
+
+    private fun restoreAndObservePersistedPlayState() {
+        viewModelScope.launch {
+            val raw = settingsStore.loadPersistedPlayStateJson()
+            val saved = PersistedPlayStateCodec.decode(raw)
+            if (saved != null) {
+                val cfg = settings.value
+                _uiState.update { current ->
+                    val restored = PersistedPlayStateCodec.applyToUiState(current, saved)
+                    val safeTab = if (cfg.isTabHidden(restored.selectedTab)) {
+                        DiceTab.entries.firstOrNull { !cfg.isTabHidden(it) } ?: DiceTab.MANUAL
+                    } else {
+                        restored.selectedTab
+                    }
+                    restored.copy(selectedTab = safeTab)
+                }
+            }
+            playStateRestored = true
+
+            _uiState
+                .map { PersistedPlayStateCodec.fromUiState(it) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collectLatest { snapshot ->
+                    if (!playStateRestored || isResettingAppSettings) return@collectLatest
+                    delay(150L)
+                    if (!isResettingAppSettings) {
+                        settingsStore.savePersistedPlayStateJson(PersistedPlayStateCodec.encode(snapshot))
+                    }
+                }
+        }
+    }
+
+    fun flushPersistedPlayState() {
+        if (!playStateRestored || isResettingAppSettings) return
+        val snapshot = PersistedPlayStateCodec.fromUiState(_uiState.value)
+        viewModelScope.launch {
+            if (!isResettingAppSettings) {
+                settingsStore.savePersistedPlayStateJson(PersistedPlayStateCodec.encode(snapshot))
+            }
+        }
     }
 
     private fun observeBackgroundStopRequests() {
@@ -958,6 +1008,49 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun resetAppSettings(clearSiteAndAlerts: Boolean = false) {
+        stopAllRunners(null)
+        val app = getApplication<Application>()
+        FloatingHudOverlayService.stop(app)
+        FloatingHudOverlayService.clearSavedPosition(app)
+        DiceBotForegroundService.stop(app)
+        ruleCounters = AutomationRuleCounters()
+        isResettingAppSettings = true
+
+        viewModelScope.launch {
+            try {
+                settingsStore.resetAppSettings(preserveSiteAndAlerts = !clearSiteAndAlerts)
+                _uiState.update { state ->
+                    state.copy(
+                        selectedTab = DiceTab.MANUAL,
+                        manual = ManualBetState(),
+                        auto = AutoBetState(),
+                        bot = BotControlState(),
+                        script = ScriptControlState(),
+                        resetSeedRules = ResetSeedRules(),
+                        botSpeedConfig = BotSpeedConfig(),
+                        zigZagRules = ZigZagRules(),
+                        advancedRecovery = AdvancedRecoveryConfig(),
+                        siteConnection = if (clearSiteAndAlerts) SiteConnectionStatus() else state.siteConnection,
+                        bigMultiplierState = BigMultiplierTracker.createInitial(),
+                        isAppLocked = false,
+                        isAmoledSaverActive = false,
+                        pendingHighBetConfirm = null,
+                        manualCooldownRemainingMs = 0L,
+                        statusMessage = if (clearSiteAndAlerts) {
+                            "All app settings, site API & alerts reset to defaults"
+                        } else {
+                            "App settings reset to defaults (Site API & strategies kept)"
+                        },
+                    )
+                }
+            } finally {
+                delay(200L)
+                isResettingAppSettings = false
+            }
+        }
+    }
+
     // --- Provably Fair Seed Controls ---
 
     fun updateClientSeed(newClientSeed: String) {
@@ -1768,6 +1861,42 @@ class DiceBotViewModel(application: Application) : AndroidViewModel(application)
     fun deleteStrategy(id: Long) {
         viewModelScope.launch(Dispatchers.IO) { strategyDao.deleteById(id) }
         postStatus("Strategy deleted")
+    }
+
+    fun importSharedStrategy(strategy: StrategyEntity) {
+        val clean = strategy.copy(id = 0, isCustom = true)
+        viewModelScope.launch(Dispatchers.IO) { strategyDao.insert(clean) }
+        postStatus("Imported strategy '${clean.name}'")
+    }
+
+    fun postStrategyToDiscord(strategy: StrategyEntity) {
+        val cfg = settings.value
+        val msg = com.example.engine.StrategyShareCodec.buildDiscordMessage(
+            strategy = strategy,
+            houseEdgePercent = cfg.houseEdgePercent,
+            coinSymbol = cfg.selectedCoin.symbol,
+        )
+        viewModelScope.launch {
+            val result = siteApiRepository.postToDiscordWebhook(cfg.webhookUrl, msg)
+            postStatus(result.getOrElse { it.message ?: "Discord post failed" })
+        }
+    }
+
+    fun postStrategyToTelegram(strategy: StrategyEntity) {
+        val cfg = settings.value
+        val msg = com.example.engine.StrategyShareCodec.buildTelegramMessage(
+            strategy = strategy,
+            houseEdgePercent = cfg.houseEdgePercent,
+            coinSymbol = cfg.selectedCoin.symbol,
+        )
+        viewModelScope.launch {
+            val result = siteApiRepository.postToTelegramBot(
+                telegramBotToken = cfg.telegramBotToken,
+                telegramChatId = cfg.telegramChatId,
+                message = msg,
+            )
+            postStatus(result.getOrElse { it.message ?: "Telegram post failed" })
+        }
     }
 
     fun updateVerifyInputs(serverSeed: String, clientSeed: String, nonceText: String) {

@@ -155,14 +155,21 @@ fun DiceBotApp(
         }
     }
 
+    var canDrawOverApps by remember { mutableStateOf(FloatingHudOverlayService.canDrawOverlays(context)) }
+
     val overlayPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) {
+        canDrawOverApps = FloatingHudOverlayService.canDrawOverlays(context)
         viewModel.syncFloatingHudService()
         // Android 11+ / OEMs can take ~300-450ms after returning from Settings to update Settings.canDrawOverlays
         scope.launch {
             kotlinx.coroutines.delay(450L)
+            canDrawOverApps = FloatingHudOverlayService.canDrawOverlays(context)
             viewModel.syncFloatingHudService()
+            if (canDrawOverApps) {
+                ensureNotificationPermissionIfNeeded()
+            }
         }
     }
 
@@ -178,12 +185,14 @@ fun DiceBotApp(
                 // Fallback handled by in-app Mini-HUD
             }
         } else {
+            canDrawOverApps = true
             viewModel.syncFloatingHudService()
         }
     }
 
     val toggleFloatingHudWithPermission: (Boolean) -> Unit = { enable ->
-        if (enable) ensureNotificationPermissionIfNeeded()
+        val hasOverlayPerm = FloatingHudOverlayService.canDrawOverlays(context)
+        canDrawOverApps = hasOverlayPerm
         viewModel.updateFeedbackAndHud(
             tiltWarnLosses = settings.tiltWarnLosses,
             hapticEnabled = settings.hapticFeedbackEnabled,
@@ -192,22 +201,38 @@ fun DiceBotApp(
             floatingHudOpacity = settings.floatingHudOpacity,
             floatingHudMinimized = settings.floatingHudMinimized,
         )
-        if (enable && !FloatingHudOverlayService.canDrawOverlays(context)) {
-            requestOverlayPermission()
+        if (enable) {
+            if (!hasOverlayPerm) {
+                // Launch overlay permission ALONE so it never collides with Android 13+ notification prompt
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        message = "Enable 'Display over other apps' so the Floating Icon & Mini-HUD shows over any app",
+                        duration = SnackbarDuration.Short,
+                    )
+                }
+                requestOverlayPermission()
+            } else {
+                ensureNotificationPermissionIfNeeded()
+            }
         }
     }
 
-    // Keep system Floating Mini-HUD synchronized when returning from Settings or switching DiceBot to another app
+    // Keep system Floating Icon/HUD synchronized and flush saved play settings when switching apps
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestFloatingHudEnabled by rememberUpdatedState(settings.floatingHudEnabled)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    canDrawOverApps = FloatingHudOverlayService.canDrawOverlays(context)
                     viewModel.syncFloatingHudService()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    if (latestFloatingHudEnabled && FloatingHudOverlayService.canDrawOverlays(context)) {
+                    viewModel.flushPersistedPlayState()
+                    if (latestFloatingHudEnabled &&
+                        FloatingHudOverlayService.canDrawOverlays(context) &&
+                        !FloatingHudOverlayBridge.isOverlayRunning.value
+                    ) {
                         FloatingHudOverlayService.start(context)
                     }
                 }
@@ -357,6 +382,7 @@ fun DiceBotApp(
                         onTestWebhookAlerts = viewModel::testWebhookAlerts,
                         onExportConfigJson = viewModel::exportConfigJson,
                         onImportConfigJson = viewModel::importConfigJson,
+                        onResetAppSettings = viewModel::resetAppSettings,
                         onCloseDrawer = { scope.launch { rightDrawerState.close() } },
                         drawerWidth = rightDrawerWidth,
                     )
@@ -563,12 +589,18 @@ fun DiceBotApp(
                                                 advancedRecovery = uiState.advancedRecovery,
                                                 houseEdgePercent = settings.houseEdgePercent,
                                                 coinSymbol = settings.selectedCoin.symbol,
+                                                hasDiscordWebhook = settings.webhookUrl.isNotBlank(),
+                                                hasTelegramBot = settings.telegramBotToken.isNotBlank() && settings.telegramChatId.isNotBlank(),
                                                 onSelectBettingSystem = viewModel::setActiveBettingSystem,
                                                 onUpdateAdvancedRecovery = viewModel::updateAdvancedRecovery,
                                                 onApplyToAuto = viewModel::applyStrategyToAuto,
                                                 onApplyToBot = viewModel::applyStrategyToBot,
                                                 onSaveStrategy = viewModel::saveStrategy,
                                                 onDeleteStrategy = viewModel::deleteStrategy,
+                                                onImportStrategy = viewModel::importSharedStrategy,
+                                                onPostStrategyToDiscord = viewModel::postStrategyToDiscord,
+                                                onPostStrategyToTelegram = viewModel::postStrategyToTelegram,
+                                                onOpenAlertsSetup = { openRightDrawerAt(RightDrawerSection.ALERTS) },
                                             )
 
                                         DiceTab.VERIFY -> VerifyScreen(
@@ -604,6 +636,8 @@ fun DiceBotApp(
                 isPlayBlocked = uiState.playBlockStatus.isBlocked,
                 opacity = settings.floatingHudOpacity,
                 startMinimized = settings.floatingHudMinimized,
+                canDrawOverApps = canDrawOverApps,
+                onRequestOverlayPermission = requestOverlayPermission,
                 onQuickBetOrStop = {
                     if (anyRunning) {
                         viewModel.stopAllRunners("Stopped from Mini-HUD")

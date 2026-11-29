@@ -15,6 +15,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
@@ -94,6 +95,7 @@ class SettingsDataStore(private val context: Context) {
         val BIG_MULT_SUGGEST_ENABLED = booleanPreferencesKey("big_mult_suggest_enabled")
         val TRACKED_MULTIPLIERS_CSV = stringPreferencesKey("tracked_multipliers_csv")
         val MINI_AI_AGENT_ENABLED = booleanPreferencesKey("mini_ai_agent_enabled")
+        val PERSISTED_PLAY_STATE_JSON = stringPreferencesKey("persisted_play_state_json_v1")
     }
 
     val settingsFlow: Flow<AppSettings> = context.diceBotDataStore.data
@@ -479,6 +481,50 @@ class SettingsDataStore(private val context: Context) {
             it[Keys.APP_LOCK_ENABLED] = enabled
             it[Keys.BIOMETRIC_LOCK_ENABLED] = biometricEnabled
             if (pinHash != null) it[Keys.PIN_HASH] = pinHash
+        }
+    }
+
+    suspend fun loadPersistedPlayStateJson(): String? {
+        return context.diceBotDataStore.data
+            .catch { ex -> if (ex is IOException) emit(emptyPreferences()) else throw ex }
+            .map { it[Keys.PERSISTED_PLAY_STATE_JSON] }
+            .firstOrNull()
+    }
+
+    suspend fun savePersistedPlayStateJson(json: String) {
+        context.diceBotDataStore.edit { prefs ->
+            prefs[Keys.PERSISTED_PLAY_STATE_JSON] = json
+        }
+    }
+
+    suspend fun resetAppSettings(preserveSiteAndAlerts: Boolean = true) {
+        context.diceBotDataStore.edit { prefs ->
+            val savedPlatform = prefs[Keys.SITE_PLATFORM]
+            val savedDomain = prefs[Keys.SITE_DOMAIN]
+            val savedToken = prefs[Keys.SITE_TOKEN]
+            val savedCoin = prefs[Keys.SELECTED_COIN]
+            val savedBalance = prefs[Keys.BALANCE]
+            val savedReferenceBalance = prefs[Keys.REFERENCE_BALANCE]
+            val savedVaultedBalance = prefs[Keys.VAULTED_BALANCE]
+            val savedWebhook = prefs[Keys.WEBHOOK_URL]
+            val savedTgToken = prefs[Keys.TELEGRAM_TOKEN]
+            val savedTgChatId = prefs[Keys.TELEGRAM_CHAT_ID]
+
+            prefs.clear()
+            prefs[Keys.DEMO_BALANCE_CLEARED] = true
+
+            if (preserveSiteAndAlerts) {
+                if (!savedPlatform.isNullOrBlank()) prefs[Keys.SITE_PLATFORM] = savedPlatform
+                if (!savedDomain.isNullOrBlank()) prefs[Keys.SITE_DOMAIN] = savedDomain
+                if (!savedToken.isNullOrBlank()) prefs[Keys.SITE_TOKEN] = savedToken
+                if (!savedCoin.isNullOrBlank()) prefs[Keys.SELECTED_COIN] = savedCoin
+                if (savedBalance != null) prefs[Keys.BALANCE] = savedBalance
+                if (savedReferenceBalance != null) prefs[Keys.REFERENCE_BALANCE] = savedReferenceBalance
+                if (savedVaultedBalance != null) prefs[Keys.VAULTED_BALANCE] = savedVaultedBalance
+                if (!savedWebhook.isNullOrBlank()) prefs[Keys.WEBHOOK_URL] = savedWebhook
+                if (!savedTgToken.isNullOrBlank()) prefs[Keys.TELEGRAM_TOKEN] = savedTgToken
+                if (!savedTgChatId.isNullOrBlank()) prefs[Keys.TELEGRAM_CHAT_ID] = savedTgChatId
+            }
         }
     }
 }
