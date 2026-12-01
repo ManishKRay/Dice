@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bedtime
@@ -33,13 +34,13 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,7 +50,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -58,8 +58,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -83,11 +81,10 @@ import com.example.data.SiteConnectionStatus
 import com.example.data.SitePlatformAdapter
 import com.example.data.SupportedCoin
 import com.example.data.ZigZagRules
-import com.example.service.FloatingHudOverlayService
+import com.example.engine.AlertSoundProfile
 import com.example.ui.theme.CodeEditorStyle
 import com.example.ui.theme.LocalDiceBotColors
 import com.example.ui.theme.MonoNumericStyle
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -98,7 +95,7 @@ internal fun SiteApiTabContent(
     onSelectCoin: (SupportedCoin) -> Unit,
     onSaveAndTestSite: (SitePlatformAdapter, String, String, Double, Long) -> Unit,
     onSaveQuickSite: (SitePlatformAdapter, String, String, Double, Long) -> Unit,
-    onSaveAutoVault: (Boolean, Double, Int) -> Unit,
+    onSaveAutoVault: (enabled: Boolean, targetBalance: Double, vaultAmount: Double) -> Unit,
     onVaultNow: (Double) -> Unit,
 ) {
     val extra = LocalDiceBotColors.current
@@ -112,8 +109,8 @@ internal fun SiteApiTabContent(
     var delayMs by remember { mutableStateOf(settings.betDelayMs) }
 
     var vaultEnabled by remember { mutableStateOf(settings.autoVaultEnabled) }
-    var vaultTriggerText by remember { mutableStateOf(Formatters.crypto8(settings.autoVaultTriggerProfit)) }
-    var vaultPct by remember { mutableIntStateOf(settings.autoVaultPercent) }
+    var vaultTargetBalanceText by remember { mutableStateOf(Formatters.crypto8(settings.autoVaultTargetBalance)) }
+    var vaultFixedAmountText by remember { mutableStateOf(Formatters.crypto8(settings.autoVaultFixedAmount)) }
     var manualVaultAmtText by remember { mutableStateOf("1.00000000") }
 
     LaunchedEffect(settings.sitePlatform, settings.siteDomain, settings.houseEdgePercent, settings.betDelayMs) {
@@ -121,6 +118,12 @@ internal fun SiteApiTabContent(
         domainText = settings.siteDomain
         edgeText = settings.houseEdgePercent.toString()
         delayMs = settings.betDelayMs
+    }
+
+    LaunchedEffect(settings.autoVaultEnabled, settings.autoVaultTargetBalance, settings.autoVaultFixedAmount) {
+        vaultEnabled = settings.autoVaultEnabled
+        vaultTargetBalanceText = Formatters.crypto8(settings.autoVaultTargetBalance)
+        vaultFixedAmountText = Formatters.crypto8(settings.autoVaultFixedAmount)
     }
 
     // 1. Platform Adapter & Mirror Connection (Screenshot 2)
@@ -314,15 +317,23 @@ internal fun SiteApiTabContent(
         }
     }
 
-    // 3. Auto-Vault Profit Reserve (Screenshot 2)
-    DrawerSectionCard(icon = Icons.Default.AccountBalanceWallet, title = "Auto-Vault Profit Reserve") {
+    // 3. Auto-Vault at Target Balance (always remembered!)
+    DrawerSectionCard(
+        icon = Icons.Default.AccountBalanceWallet,
+        title = "Auto-Vault at Target Balance",
+        sectionKey = "right_auto_vault_at_target_balance",
+    ) {
         DrawerSwitchRow(
-            title = "Auto-Vault Excess Profit",
-            subtitle = "Move % of profit above trigger into protected vault",
+            title = "Auto-Vault When Balance Reaches Target",
+            subtitle = "Automatically vault a fixed amount whenever balance hits your target (amounts remembered)",
             checked = vaultEnabled,
-            onCheckedChange = {
-                vaultEnabled = it
-                onSaveAutoVault(it, vaultTriggerText.toDoubleOrNull() ?: 0.0, vaultPct)
+            onCheckedChange = { enabled ->
+                vaultEnabled = enabled
+                onSaveAutoVault(
+                    enabled,
+                    vaultTargetBalanceText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                    vaultFixedAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                )
             },
             testTag = "auto_vault_switch",
         )
@@ -347,35 +358,47 @@ internal fun SiteApiTabContent(
             }
         }
 
-        Text("Trigger Above Profit ($coin)", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
+        Text("If Balance Reaches Amount ($coin)", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
         CompactNumericInput(
-            value = vaultTriggerText,
-            onValueChange = { vaultTriggerText = it },
+            value = vaultTargetBalanceText,
+            onValueChange = { vaultTargetBalanceText = it },
             suffix = coin,
-            testTag = "auto_vault_trigger_input",
+            testTag = "auto_vault_target_balance_input",
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Vault % of Profit", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
-            Text("${vaultPct}%", style = MonoNumericStyle.copy(fontSize = 11.5.sp), color = MaterialTheme.colorScheme.primary)
-        }
-        Slider(
-            value = vaultPct.toFloat(),
-            onValueChange = { vaultPct = it.roundToInt().coerceIn(5, 95) },
-            valueRange = 5f..95f,
+        Text("Auto-Vault Amount ($coin)", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
+        CompactNumericInput(
+            value = vaultFixedAmountText,
+            onValueChange = { vaultFixedAmountText = it },
+            suffix = coin,
+            testTag = "auto_vault_fixed_amount_input",
         )
+
+        val previewTarget = vaultTargetBalanceText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val previewAmt = vaultFixedAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        if (previewTarget > 0.0 && previewAmt > 0.0) {
+            Text(
+                text = "Rule: When balance >= ${Formatters.crypto8(previewTarget)} $coin, auto-vault ${Formatters.crypto8(previewAmt)} $coin",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = extra.profitSteady,
+            )
+        }
 
         Button(
-            onClick = { onSaveAutoVault(vaultEnabled, vaultTriggerText.toDoubleOrNull() ?: 0.0, vaultPct) },
+            onClick = {
+                onSaveAutoVault(
+                    vaultEnabled,
+                    vaultTargetBalanceText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                    vaultFixedAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                )
+            },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp),
+                .height(38.dp)
+                .testTag("auto_vault_save_button"),
             shape = RoundedCornerShape(8.dp),
         ) {
-            Text("Save Auto-Vault")
+            Text("Save Auto-Vault", fontWeight = FontWeight.Bold)
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -410,28 +433,23 @@ internal fun BotRulesAndHudTabContent(
     resetSeedRules: ResetSeedRules,
     botSpeedConfig: BotSpeedConfig,
     zigZagRules: ZigZagRules,
+    onToggleRotateSeedOnNewSession: (Boolean) -> Unit,
+    onQuickRotateSeedPair: () -> Unit,
     onUpdateResetSeedRules: ((ResetSeedRules) -> ResetSeedRules) -> Unit,
     onUpdateBotSpeedConfig: ((BotSpeedConfig) -> BotSpeedConfig) -> Unit,
     onUpdateZigZagRules: ((ZigZagRules) -> ZigZagRules) -> Unit,
-    onToggleFloatingHud: (Boolean) -> Unit,
-    onUpdateFeedbackAndHud: (Int, Boolean, Boolean, Boolean, Float, Boolean) -> Unit,
+    onUpdateFeedbackSettings: (Int, Boolean, Boolean) -> Unit,
     onUpdateBackgroundRun: (Boolean, Boolean, Boolean) -> Unit,
-    onRequestOverlayPermission: () -> Unit,
     onLaunchAmoledSaver: () -> Unit,
 ) {
     val extra = LocalDiceBotColors.current
     val context = LocalContext.current
-    val canDrawOverApps = FloatingHudOverlayService.canDrawOverlays(context)
     var haptics by remember { mutableStateOf(settings.hapticFeedbackEnabled) }
     var audible by remember { mutableStateOf(settings.audibleAlertOnStop) }
-    var hudOpacity by remember { mutableFloatStateOf(settings.floatingHudOpacity) }
-    var hudMinimized by remember { mutableStateOf(settings.floatingHudMinimized) }
 
-    LaunchedEffect(settings.floatingHudEnabled, settings.floatingHudOpacity, settings.floatingHudMinimized, settings.hapticFeedbackEnabled, settings.audibleAlertOnStop) {
+    LaunchedEffect(settings.hapticFeedbackEnabled, settings.audibleAlertOnStop) {
         haptics = settings.hapticFeedbackEnabled
         audible = settings.audibleAlertOnStop
-        hudOpacity = settings.floatingHudOpacity
-        hudMinimized = settings.floatingHudMinimized
     }
 
     // 1. Screen-Off & Always-On Execution Card
@@ -522,59 +540,30 @@ internal fun BotRulesAndHudTabContent(
         }
     }
 
-    // 2. System-Wide Floating Icon & Mini-HUD (Floats Over Any App)
-    DrawerSectionCard(icon = Icons.Default.PictureInPictureAlt, title = "Floating Icon & Mini-HUD (Over Any App)") {
+    // 2. New Session -> Auto-Rotate Seed Pair + In-App Notification
+    DrawerSectionCard(
+        icon = Icons.Default.Autorenew,
+        title = "New Session Seed Rotation",
+        sectionKey = "right_new_session_seed_rotation",
+    ) {
         DrawerSwitchRow(
-            title = "Floating Icon & Mini-HUD Overlay",
-            subtitle = if (canDrawOverApps) {
-                "Overlay permission granted • Floats over any Android app"
-            } else {
-                "Grant 'Display over other apps' permission to float over any app"
-            },
-            checked = settings.floatingHudEnabled,
-            onCheckedChange = onToggleFloatingHud,
-            testTag = "hud_enable_switch",
+            title = "New Session = New Seed Pair",
+            subtitle = "Auto-rotate seed pair on fresh session start / stats reset & notify in-app",
+            checked = settings.rotateSeedOnNewSession,
+            onCheckedChange = onToggleRotateSeedOnNewSession,
+            testTag = "rules_new_session_new_seed_switch",
         )
-
-        if (!canDrawOverApps) {
-            OutlinedButton(
-                onClick = onRequestOverlayPermission,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(38.dp)
-                    .testTag("hud_grant_overlay_permission_button"),
-            ) {
-                Text("Grant 'Display Over Other Apps'", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-            }
-        }
-
-        if (settings.floatingHudEnabled) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("HUD Opacity", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
-                Text("${(hudOpacity * 100).roundToInt()}%", style = MonoNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
-            }
-            Slider(
-                value = hudOpacity,
-                onValueChange = { hudOpacity = it },
-                onValueChangeFinished = {
-                    onUpdateFeedbackAndHud(settings.tiltWarnLosses, haptics, audible, settings.floatingHudEnabled, hudOpacity, hudMinimized)
-                },
-                valueRange = 0.50f..1.0f,
-            )
-            DrawerSwitchRow(
-                title = "Start as Floating Icon",
-                subtitle = "Show draggable DiceBot floating icon (tap to expand Mini-HUD)",
-                checked = hudMinimized,
-                onCheckedChange = {
-                    hudMinimized = it
-                    onUpdateFeedbackAndHud(settings.tiltWarnLosses, haptics, audible, settings.floatingHudEnabled, hudOpacity, it)
-                },
-                testTag = "hud_minimized_switch",
-            )
+        OutlinedButton(
+            onClick = onQuickRotateSeedPair,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .testTag("rules_quick_rotate_seed_button"),
+        ) {
+            Icon(Icons.Default.Autorenew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Rotate Client & Server Seed Now", fontWeight = FontWeight.Bold)
         }
     }
 
@@ -605,27 +594,35 @@ internal fun BotRulesAndHudTabContent(
             checked = haptics,
             onCheckedChange = {
                 haptics = it
-                onUpdateFeedbackAndHud(settings.tiltWarnLosses, it, audible, settings.floatingHudEnabled, hudOpacity, hudMinimized)
+                onUpdateFeedbackSettings(settings.tiltWarnLosses, it, audible)
             },
             testTag = "haptic_feedback_switch",
         )
 
         DrawerSwitchRow(
             title = "Audible Alert on Stop",
-            subtitle = "Play notification tone when bot/guard stops",
+            subtitle = "Play custom tone on Big Hits, Target Profit & Guard stops",
             checked = audible,
             onCheckedChange = {
                 audible = it
-                onUpdateFeedbackAndHud(settings.tiltWarnLosses, haptics, it, settings.floatingHudEnabled, hudOpacity, hudMinimized)
+                onUpdateFeedbackSettings(settings.tiltWarnLosses, haptics, it)
             },
             testTag = "audible_alert_switch",
+        )
+        Text(
+            text = "Customize sound profiles & Big-Hit multiplier alerts in the Alerts tab.",
+            style = MaterialTheme.typography.labelSmall,
+            color = extra.mutedText,
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AlertsAndBackupTabContent(
     settings: AppSettings,
+    onUpdateAlertSoundAndBigHit: (Boolean, Double, String, String, String) -> Unit,
+    onTestAlertSoundProfile: (AlertSoundProfile) -> Unit,
     onSaveWebhookAlerts: (Boolean, String, String, String) -> Unit,
     onTestWebhookAlerts: (String, String, String) -> Unit,
     onExportConfigJson: () -> String,
@@ -633,6 +630,20 @@ internal fun AlertsAndBackupTabContent(
 ) {
     val extra = LocalDiceBotColors.current
     val context = LocalContext.current
+
+    var bigHitEnabled by remember { mutableStateOf(settings.bigHitNotifyEnabled) }
+    var bigHitMinMultText by remember {
+        mutableStateOf(
+            if (settings.bigHitMinMultiplier == settings.bigHitMinMultiplier.toInt().toDouble()) {
+                settings.bigHitMinMultiplier.toInt().toString()
+            } else {
+                settings.bigHitMinMultiplier.toString()
+            },
+        )
+    }
+    var bigHitSound by remember { mutableStateOf(AlertSoundProfile.fromId(settings.bigHitSoundProfile)) }
+    var targetSound by remember { mutableStateOf(AlertSoundProfile.fromId(settings.targetSoundProfile)) }
+    var stopSound by remember { mutableStateOf(AlertSoundProfile.fromId(settings.stopSoundProfile)) }
 
     var alertsEnabled by remember { mutableStateOf(settings.alertsWebhookEnabled) }
     var webhookUrl by remember { mutableStateOf(settings.webhookUrl) }
@@ -644,6 +655,24 @@ internal fun AlertsAndBackupTabContent(
     var showImportDialog by remember { mutableStateOf(false) }
     var importInput by remember { mutableStateOf("") }
 
+    LaunchedEffect(
+        settings.bigHitNotifyEnabled,
+        settings.bigHitMinMultiplier,
+        settings.bigHitSoundProfile,
+        settings.targetSoundProfile,
+        settings.stopSoundProfile,
+    ) {
+        bigHitEnabled = settings.bigHitNotifyEnabled
+        bigHitMinMultText = if (settings.bigHitMinMultiplier == settings.bigHitMinMultiplier.toInt().toDouble()) {
+            settings.bigHitMinMultiplier.toInt().toString()
+        } else {
+            settings.bigHitMinMultiplier.toString()
+        }
+        bigHitSound = AlertSoundProfile.fromId(settings.bigHitSoundProfile)
+        targetSound = AlertSoundProfile.fromId(settings.targetSoundProfile)
+        stopSound = AlertSoundProfile.fromId(settings.stopSoundProfile)
+    }
+
     LaunchedEffect(settings.alertsWebhookEnabled, settings.webhookUrl, settings.telegramBotToken, settings.telegramChatId) {
         alertsEnabled = settings.alertsWebhookEnabled
         webhookUrl = settings.webhookUrl
@@ -651,7 +680,95 @@ internal fun AlertsAndBackupTabContent(
         chatId = settings.telegramChatId
     }
 
-    // 1. Webhook & Telegram Stop Alerts (Screenshot 2)
+    // 1. Custom Alert Sounds & Big-Hit Notifications
+    DrawerSectionCard(icon = Icons.Default.VolumeUp, title = "Alert Sounds & Big-Hit Alerts") {
+        DrawerSwitchRow(
+            title = "Big-Hit Notifications & Sound",
+            subtitle = "Alert with sound, vibration & notification on big multiplier wins",
+            checked = bigHitEnabled,
+            onCheckedChange = { enabled ->
+                bigHitEnabled = enabled
+                val minMult = bigHitMinMultText.toDoubleOrNull()?.coerceIn(1.5, 9900.0) ?: 10.0
+                onUpdateAlertSoundAndBigHit(enabled, minMult, bigHitSound.id, targetSound.id, stopSound.id)
+            },
+            testTag = "alerts_big_hit_switch",
+        )
+
+        Text("Big-Hit Minimum Multiplier", style = MaterialTheme.typography.labelSmall, color = extra.mutedText)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            listOf(5.0 to "5x", 10.0 to "10x", 50.0 to "50x", 100.0 to "100x", 500.0 to "500x").forEach { (m, label) ->
+                val isSelected = kotlin.math.abs((bigHitMinMultText.toDoubleOrNull() ?: settings.bigHitMinMultiplier) - m) < 0.05
+                SelectableChipPill(
+                    text = label,
+                    selected = isSelected,
+                    onClick = {
+                        bigHitMinMultText = m.toInt().toString()
+                        onUpdateAlertSoundAndBigHit(bigHitEnabled, m, bigHitSound.id, targetSound.id, stopSound.id)
+                    },
+                    modifier = Modifier.weight(1f),
+                    testTag = "big_hit_min_${m.toInt()}x",
+                )
+            }
+        }
+        CompactNumericInput(
+            value = bigHitMinMultText,
+            onValueChange = { bigHitMinMultText = it.filter { c -> c.isDigit() || c == '.' }.take(7) },
+            suffix = "x min",
+            testTag = "big_hit_min_mult_input",
+        )
+
+        SoundProfileSelectorRow(
+            label = "Big-Hit Win Tone",
+            selected = bigHitSound,
+            onSelect = { profile ->
+                bigHitSound = profile
+                onTestAlertSoundProfile(profile)
+            },
+            onPreview = { onTestAlertSoundProfile(bigHitSound) },
+            tagPrefix = "sound_bighit",
+        )
+
+        SoundProfileSelectorRow(
+            label = "Target Profit Tone",
+            selected = targetSound,
+            onSelect = { profile ->
+                targetSound = profile
+                onTestAlertSoundProfile(profile)
+            },
+            onPreview = { onTestAlertSoundProfile(targetSound) },
+            tagPrefix = "sound_target",
+        )
+
+        SoundProfileSelectorRow(
+            label = "Guard / Stop Loss Tone",
+            selected = stopSound,
+            onSelect = { profile ->
+                stopSound = profile
+                onTestAlertSoundProfile(profile)
+            },
+            onPreview = { onTestAlertSoundProfile(stopSound) },
+            tagPrefix = "sound_stop",
+        )
+
+        Button(
+            onClick = {
+                val minMult = bigHitMinMultText.toDoubleOrNull()?.coerceIn(1.5, 9900.0) ?: 10.0
+                onUpdateAlertSoundAndBigHit(bigHitEnabled, minMult, bigHitSound.id, targetSound.id, stopSound.id)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .testTag("alerts_save_sounds_button"),
+            shape = RoundedCornerShape(8.dp),
+        ) {
+            Text("Save Sound & Big-Hit Settings", fontWeight = FontWeight.Bold)
+        }
+    }
+
+    // 2. Webhook & Telegram Stop Alerts (Screenshot 2)
     DrawerSectionCard(icon = Icons.Default.NotificationsActive, title = "Webhook & Telegram Alerts") {
         DrawerSwitchRow(
             title = "Send Stop Alerts",
@@ -831,31 +948,87 @@ internal fun AlertsAndBackupTabContent(
     }
 }
 
-internal data class DrawerCollapseSignal(
-    val epoch: Int = 0,
-    val expanded: Boolean = true,
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SoundProfileSelectorRow(
+    label: String,
+    selected: AlertSoundProfile,
+    onSelect: (AlertSoundProfile) -> Unit,
+    onPreview: () -> Unit,
+    tagPrefix: String,
+) {
+    val extra = LocalDiceBotColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = extra.mutedText)
+            Text(
+                text = "Test Tone",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onPreview)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("${tagPrefix}_preview"),
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            AlertSoundProfile.entries.forEach { profile ->
+                SelectableChipPill(
+                    text = profile.label,
+                    selected = selected == profile,
+                    onClick = { onSelect(profile) },
+                    testTag = "${tagPrefix}_${profile.id}",
+                )
+            }
+        }
+    }
+}
+
+internal data class DrawerCollapseState(
+    val collapsedKeys: Set<String> = emptySet(),
+    val onToggleCollapsed: ((sectionKey: String, collapsed: Boolean) -> Unit)? = null,
 )
 
-internal val LocalDrawerCollapseSignal = compositionLocalOf { DrawerCollapseSignal() }
+internal val LocalDrawerCollapseState = compositionLocalOf { DrawerCollapseState() }
+
+internal fun drawerSectionSlug(title: String): String {
+    return title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+}
 
 @Composable
 internal fun DrawerSectionCard(
     icon: ImageVector,
     title: String,
     initiallyExpanded: Boolean = true,
+    sectionKey: String? = null,
     content: @Composable () -> Unit,
 ) {
-    var expanded by remember(title) { mutableStateOf(initiallyExpanded) }
-    val collapseSignal = LocalDrawerCollapseSignal.current
+    val safeTag = remember(title) { drawerSectionSlug(title) }
+    val persistedKey = sectionKey ?: "right_$safeTag"
+    val collapseState = LocalDrawerCollapseState.current
+    var localExpanded by remember(persistedKey) { mutableStateOf(initiallyExpanded) }
 
-    LaunchedEffect(collapseSignal.epoch) {
-        if (collapseSignal.epoch > 0) {
-            expanded = collapseSignal.expanded
-        }
+    val expanded = if (collapseState.onToggleCollapsed != null) {
+        persistedKey !in collapseState.collapsedKeys
+    } else {
+        localExpanded
     }
 
-    val safeTag = remember(title) {
-        title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+    val toggleExpanded: () -> Unit = {
+        val cb = collapseState.onToggleCollapsed
+        if (cb != null) {
+            cb(persistedKey, expanded)
+        } else {
+            localExpanded = !localExpanded
+        }
     }
 
     Surface(
@@ -873,7 +1046,7 @@ internal fun DrawerSectionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { expanded = !expanded },
+                    .clickable(onClick = toggleExpanded),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -899,7 +1072,7 @@ internal fun DrawerSectionCard(
                 Spacer(Modifier.width(6.dp))
 
                 Surface(
-                    onClick = { expanded = !expanded },
+                    onClick = toggleExpanded,
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

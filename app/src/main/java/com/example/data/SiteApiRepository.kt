@@ -27,6 +27,7 @@ data class SiteConnectionStatus(
 data class SiteDiceBetResult(
     val success: Boolean,
     val betId: String? = null,
+    val actualBetAmount: Double = 0.0,
     val rolledNumber: Double = 0.0,
     val payout: Double = 0.0,
     val payoutMultiplier: Double = 0.0,
@@ -157,6 +158,8 @@ class SiteApiRepository {
                     httpCode = code,
                     cfMitigatedHeader = cfMitigated,
                     body = body,
+                    target = target,
+                    isRollOver = isRollOver,
                 )
             }
         } catch (e: Exception) {
@@ -498,6 +501,8 @@ class SiteApiRepository {
         httpCode: Int,
         cfMitigatedHeader: String?,
         body: String,
+        target: Double? = null,
+        isRollOver: Boolean = true,
     ): SiteDiceBetResult {
         val trimmed = body.trim()
         if (isCloudflareChallenge(httpCode, cfMitigatedHeader, trimmed)) {
@@ -526,22 +531,39 @@ class SiteApiRepository {
         }
 
         val diceSub = trimmed.substring(diceStartIdx)
+        val diceHeader = diceSub.substringBefore("\"user\"")
         val numPattern = """([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"""
 
+        val actualAmount = Regex(""""amount"\s*:\s*"?$numPattern"?""").find(diceHeader)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            ?.takeIf { !it.isNaN() && !it.isInfinite() && it >= 0.0 }
+            ?: betAmount.coerceAtLeast(0.0)
         val resultNum = Regex(""""result"\s*:\s*"?$numPattern"?""").find(diceSub)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
             ?: return SiteDiceBetResult(success = false, errorMessage = "Site returned no roll result")
-        val payout = Regex(""""payout"\s*:\s*"?$numPattern"?""").find(diceSub)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-        val payoutMult = Regex(""""payoutMultiplier"\s*:\s*"?$numPattern"?""").find(diceSub)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-        val betId = Regex(""""id"\s*:\s*"([^"]+)"""").find(diceSub)?.groupValues?.getOrNull(1)
-        val nonce = Regex(""""nonce"\s*:\s*(\d+)""").find(diceSub)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        val payout = Regex(""""payout"\s*:\s*"?$numPattern"?""").find(diceHeader)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            ?: Regex(""""payout"\s*:\s*"?$numPattern"?""").find(diceSub)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            ?: 0.0
+        val payoutMult = Regex(""""payoutMultiplier"\s*:\s*"?$numPattern"?""").find(diceHeader)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            ?: Regex(""""payoutMultiplier"\s*:\s*"?$numPattern"?""").find(diceSub)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            ?: 0.0
+        val betId = Regex(""""id"\s*:\s*"([^"]+)"""").find(diceHeader)?.groupValues?.getOrNull(1)
+        val nonce = Regex(""""nonce"\s*:\s*(\d+)""").find(diceHeader)?.groupValues?.getOrNull(1)?.toLongOrNull()
         val updatedBalances = extractCurrencyBalances(diceSub, "available")
 
-        val isWin = payout > 0.0 || payoutMult > 0.0
-        val profit = payout - betAmount
+        val isWin = when {
+            payout > 0.0 || payoutMult > 0.0 -> true
+            actualAmount <= 0.0 && target != null -> com.example.engine.ProvablyFairEngine.isWinningRoll(
+                roll = resultNum.coerceIn(0.0, 100.0),
+                target = target,
+                isRollOver = isRollOver,
+            )
+            else -> false
+        }
+        val profit = payout - actualAmount
 
         return SiteDiceBetResult(
             success = true,
             betId = betId,
+            actualBetAmount = actualAmount,
             rolledNumber = resultNum.coerceIn(0.0, 100.0),
             payout = payout.coerceAtLeast(0.0),
             payoutMultiplier = payoutMult.coerceAtLeast(0.0),

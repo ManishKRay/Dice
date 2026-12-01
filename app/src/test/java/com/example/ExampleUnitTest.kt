@@ -711,4 +711,205 @@ class ExampleUnitTest {
         assertFalse(restored.bot.isRunning)
         assertEquals(0, restored.auto.betsPlacedInRun)
     }
+
+    @Test
+    fun customSuggestionRuleCodec_roundTripsAndHandlesEdgeValuesWithoutCrashing() {
+        val rules = listOf(
+            com.example.data.CustomSuggestionRule(
+                id = "rule_1",
+                enabled = true,
+                triggerTypeId = com.example.data.SuggestionTriggerType.BALANCE_BELOW_PERCENT.id,
+                threshold = 75.5,
+                message = "Take a \"breath\", save asset\nnow!",
+                notifyEnabled = true,
+                vibrateEnabled = true,
+                playSoundEnabled = false,
+                pauseBotOnTrigger = true,
+            ),
+            com.example.data.CustomSuggestionRule(
+                id = "rule_nan",
+                enabled = true,
+                triggerTypeId = com.example.data.SuggestionTriggerType.LOSS_ABOVE_AMOUNT.id,
+                threshold = Double.NaN,
+                message = "",
+            ),
+            com.example.data.CustomSuggestionRule(
+                id = "rule_inf",
+                enabled = false,
+                triggerTypeId = com.example.data.SuggestionTriggerType.PROFIT_ABOVE_AMOUNT.id,
+                threshold = Double.POSITIVE_INFINITY,
+                message = "Lock profit",
+            ),
+        )
+
+        val encoded = com.example.data.CustomSuggestionRuleCodec.encode(rules)
+        val decoded = com.example.data.CustomSuggestionRuleCodec.decode(encoded)
+        assertNotNull(decoded)
+        assertEquals(3, decoded!!.size)
+        assertEquals("rule_1", decoded[0].id)
+        assertEquals(75.5, decoded[0].threshold, 0.0001)
+        assertEquals("Take a \"breath\", save asset\nnow!", decoded[0].message)
+        assertTrue(decoded[0].pauseBotOnTrigger)
+        assertFalse(decoded[0].playSoundEnabled)
+        // NaN and Infinity thresholds safely recover to trigger default thresholds
+        assertTrue(decoded[1].threshold.isFinite() && decoded[1].threshold > 0.0)
+        assertTrue(decoded[2].threshold.isFinite() && decoded[2].threshold > 0.0)
+        assertTrue(decoded[1].message.isNotBlank())
+
+        // Evaluator verifies trigger firing cleanly
+        assertTrue(
+            com.example.data.CustomSuggestionEvaluator.isConditionMet(
+                rule = decoded[0],
+                balance = 70.0,
+                referenceBalance = 100.0,
+                sessionProfit = -30.0,
+                sessionWagered = 50.0,
+                winStreak = 0,
+                lossStreak = 2,
+                lastBetWasWin = false,
+                lastBetMultiplier = 2.0,
+                betAmount = 1.0,
+            ),
+        )
+        assertNull(com.example.data.CustomSuggestionRuleCodec.decode("corrupt_json"))
+    }
+
+    @Test
+    fun multiplierGapTracker_computesDynamicTargetsHeatMapAndOverUnderGaps() {
+        val defaultState = com.example.engine.MultiplierGapTracker.createInitial(houseEdgePercent = 1.0, gapFactor = 2.5)
+        assertEquals(
+            listOf(10.0, 20.0, 33.0, 49.5, 99.0, 198.0, 330.0, 495.0, 990.0, 1980.0, 3300.0, 4950.0, 9900.0),
+            defaultState.trackedMultipliers,
+        )
+
+        var state = com.example.engine.MultiplierGapTracker.createInitial(
+            customMultipliers = listOf(7.5),
+            houseEdgePercent = 1.0,
+            gapFactor = 2.5,
+        )
+
+        // Verify 10x specs: 9.90%, < 9.90 / > 90.09, 1 in 10, alert 25+ misses
+        val row10x = state.rows.first { it.multiplier == 10.0 }
+        assertEquals(9.90, row10x.winChance, 0.01)
+        assertEquals(9.90, row10x.underTarget, 0.01)
+        assertEquals(90.09, row10x.overTarget, 0.01)
+        assertEquals(10, row10x.expectedAvg)
+        assertEquals(25, row10x.alertThreshold)
+
+        // Verify 3300x and 9900x specs
+        val row3300x = state.rows.first { it.multiplier == 3300.0 }
+        assertEquals(0.03, row3300x.winChance, 0.001)
+        val row9900x = state.rows.first { it.multiplier == 9900.0 }
+        assertEquals(0.01, row9900x.winChance, 0.001)
+        assertEquals(0.01, row9900x.underTarget, 0.001)
+        assertEquals(99.98, row9900x.overTarget, 0.001)
+        assertEquals(10_000, row9900x.expectedAvg)
+        assertEquals(25_000, row9900x.alertThreshold)
+
+        // Verify dynamic custom multiplier 7.5x: p = 99 / 7.5 = 13.20%
+        val rowCustom = state.rows.first { it.multiplier == 7.5 }
+        assertTrue(rowCustom.isCustom)
+        assertEquals(13.20, rowCustom.winChance, 0.01)
+        assertEquals(86.79, rowCustom.overTarget, 0.01)
+
+        // Log 26 mid-range rolls (50.0) -> 10x becomes OVERDUE (>= 25 misses) and heat map bucket 50-60 gets 26
+        repeat(26) {
+            state = com.example.engine.MultiplierGapTracker.recordRoll(state, 50.0, houseEdgePercent = 1.0)
+        }
+        assertEquals(26, state.totalRolls)
+        assertEquals(26, state.heatMap10[5].observedCount)
+        assertEquals(2.6, state.heatMap10[5].expectedCount, 0.001)
+        val overdue10x = state.rows.first { it.multiplier == 10.0 }
+        assertEquals(26, overdue10x.overGap)
+        assertEquals(26, overdue10x.underGap)
+        assertEquals(com.example.engine.GapStatus.OVERDUE, overdue10x.overStatus)
+
+        // Roll 95.50 hits 10x Over (> 90.09) -> overGap resets to 0 while underGap increments to 27
+        state = com.example.engine.MultiplierGapTracker.recordRoll(state, 95.50, houseEdgePercent = 1.0)
+        val afterHit10x = state.rows.first { it.multiplier == 10.0 }
+        assertEquals(0, afterHit10x.overGap)
+        assertEquals(27, afterHit10x.underGap)
+        assertTrue(afterHit10x.hasEverPaidOver)
+        assertEquals(1, afterHit10x.overHits)
+
+        // Edit 10x -> 12x: old 10x is removed, 12x is added and immediately backfilled from loggedRolls!
+        // 12x Over target = 99.99 - (99/12) = 91.74, so the final roll 95.50 hits 12x Over (overGap = 0, underGap = 27)
+        val edited = com.example.engine.MultiplierGapTracker.editMultiplier(state, oldMultiplier = 10.0, newMultiplier = 12.0)
+        assertTrue(edited.rows.none { it.multiplier == 10.0 })
+        val row12x = edited.rows.first { it.multiplier == 12.0 }
+        assertEquals(0, row12x.overGap)
+        assertEquals(27, row12x.underGap)
+        assertEquals(1, row12x.overHits)
+
+        // Bulk replace multiplier list
+        val replaced = com.example.engine.MultiplierGapTracker.replaceMultipliers(edited, listOf(2.5, 25.0, 250.0))
+        assertEquals(listOf(2.5, 25.0, 250.0), replaced.trackedMultipliers)
+        assertEquals(3, replaced.rows.size)
+    }
+
+    @Test
+    fun goalTrackerEngine_computes365DayCompoundingAndPersistsAchievedDates() {
+        val startDay = com.example.engine.GoalTrackerEngine.parseIsoDateToEpochDay("2026-01-01")!!
+        val achievedDay2 = com.example.engine.GoalTrackerEngine.parseIsoDateToEpochDay("2026-01-03")!!
+        val plan = com.example.engine.GoalPlanState(
+            startingBankroll = 100.0,
+            dailyTargetPercent = 3.0,
+            totalDays = 365,
+            startEpochDay = startDay,
+            logsByDay = mapOf(
+                1 to com.example.engine.GoalDayLog(day = 1, actualAchieved = 103.5, achievedEpochDay = startDay),
+                2 to com.example.engine.GoalDayLog(day = 2, actualAchieved = 104.5, achievedEpochDay = achievedDay2),
+            ),
+        )
+
+        val rows = com.example.engine.GoalTrackerEngine.buildSchedule(plan, todayDay = startDay + 2)
+        assertEquals(365, rows.size)
+
+        // Day 1: 100 -> +3.00 -> 103.00; achieved 103.5 >= 103.0 -> ACHIEVED on 2026-01-01
+        val day1 = rows[0]
+        assertEquals(100.0, day1.startingBalance, 0.001)
+        assertEquals(3.0, day1.dailyTargetProfit, 0.001)
+        assertEquals(103.0, day1.endingBalance, 0.001)
+        assertEquals(com.example.engine.GoalDayStatus.ACHIEVED, day1.status)
+        assertEquals("2026-01-01", com.example.engine.GoalTrackerEngine.formatEpochDayIso(day1.achievedEpochDay!!))
+
+        // Day 2: 103.00 -> +3.09 -> 106.09; achieved 104.5 < 106.09 -> PARTIAL on 2026-01-03
+        val day2 = rows[1]
+        assertEquals(103.0, day2.startingBalance, 0.001)
+        assertEquals(3.09, day2.dailyTargetProfit, 0.001)
+        assertEquals(106.09, day2.endingBalance, 0.001)
+        assertEquals(com.example.engine.GoalDayStatus.PARTIAL, day2.status)
+        assertEquals("2026-01-03", com.example.engine.GoalTrackerEngine.formatEpochDayIso(day2.achievedEpochDay!!))
+
+        // Day 3 is todayDay -> TODAY; Day 4 -> PENDING
+        assertEquals(com.example.engine.GoalDayStatus.TODAY, rows[2].status)
+        assertEquals(com.example.engine.GoalDayStatus.PENDING, rows[3].status)
+
+        // Day 365 ending balance = 100 * 1.03^365
+        assertEquals(100.0 * Math.pow(1.03, 365.0), rows.last().endingBalance, 1.0)
+
+        // Round-trip serialization
+        val encoded = com.example.engine.GoalPlanCodec.encode(plan)
+        val decoded = com.example.engine.GoalPlanCodec.decode(encoded)
+        assertNotNull(decoded)
+        assertEquals(100.0, decoded!!.startingBankroll, 0.001)
+        assertEquals(3.0, decoded.dailyTargetPercent, 0.001)
+        assertEquals(365, decoded.totalDays)
+        assertEquals(2, decoded.logsByDay.size)
+        assertEquals(achievedDay2, decoded.logsByDay[2]?.achievedEpochDay)
+
+        // CSV & Summary Report Export verification
+        val csv = com.example.engine.GoalTrackerEngine.buildCsvReport(plan, "USDT", todayDay = startDay + 2)
+        val csvLines = csv.trim().lines()
+        assertEquals(365 + 4, csvLines.size)
+        assertTrue(csv.contains("Day,Scheduled Date,Starting Balance (USDT),Daily Target (+3%),Ending Balance (USDT),Actual Achieved (USDT),Actual Achieved Date,Variance (USDT),Status"))
+        assertTrue(csv.contains("1,2026-01-01,100,3,103,103.5,2026-01-01,0.5,Achieved"))
+        assertTrue(csv.contains("2,2026-01-02,103,3.09,106.09,104.5,2026-01-03,-1.59,In Progress"))
+
+        val summary = com.example.engine.GoalTrackerEngine.buildSummaryReportText(plan, "USDT", todayDay = startDay + 2)
+        assertTrue(summary.contains("365-Day Compounding Goal Report"))
+        assertTrue(summary.contains("Progress: 1 / 365 days achieved"))
+        assertTrue(summary.contains("Logged Days (2)"))
+    }
 }
+

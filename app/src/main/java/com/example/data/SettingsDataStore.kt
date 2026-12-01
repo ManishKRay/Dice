@@ -7,7 +7,6 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
-import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -47,8 +46,11 @@ class SettingsDataStore(private val context: Context) {
         val HOUSE_EDGE = doublePreferencesKey("house_edge_percent")
 
         val AUTO_VAULT_ENABLED = booleanPreferencesKey("auto_vault_enabled")
+        val AUTO_VAULT_TARGET_BALANCE = doublePreferencesKey("auto_vault_target_balance")
+        val AUTO_VAULT_FIXED_AMOUNT = doublePreferencesKey("auto_vault_fixed_amount")
         val AUTO_VAULT_TRIGGER = doublePreferencesKey("auto_vault_trigger_profit")
         val AUTO_VAULT_PERCENT = intPreferencesKey("auto_vault_percent")
+        val ROTATE_SEED_NEW_SESSION = booleanPreferencesKey("rotate_seed_new_session")
 
         val TARGET_COOLDOWN_ENABLED = booleanPreferencesKey("target_cooldown_enabled")
         val BELOW_80_COOLDOWN_ENABLED = booleanPreferencesKey("below_80_cooldown_enabled")
@@ -79,9 +81,6 @@ class SettingsDataStore(private val context: Context) {
         val TILT_WARN_LOSSES = intPreferencesKey("tilt_warn_losses")
         val HAPTIC_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
         val AUDIBLE_ALERT = booleanPreferencesKey("audible_alert_on_stop")
-        val FLOATING_HUD_ENABLED = booleanPreferencesKey("floating_hud_enabled")
-        val FLOATING_HUD_OPACITY = floatPreferencesKey("floating_hud_opacity")
-        val FLOATING_HUD_MINIMIZED = booleanPreferencesKey("floating_hud_minimized")
         val ALERTS_WEBHOOK_ENABLED = booleanPreferencesKey("alerts_webhook_enabled")
         val WEBHOOK_URL = stringPreferencesKey("webhook_url")
         val TELEGRAM_TOKEN = stringPreferencesKey("telegram_bot_token")
@@ -96,6 +95,13 @@ class SettingsDataStore(private val context: Context) {
         val TRACKED_MULTIPLIERS_CSV = stringPreferencesKey("tracked_multipliers_csv")
         val MINI_AI_AGENT_ENABLED = booleanPreferencesKey("mini_ai_agent_enabled")
         val PERSISTED_PLAY_STATE_JSON = stringPreferencesKey("persisted_play_state_json_v1")
+        val ALLOW_ZERO_BALANCE_BET = booleanPreferencesKey("allow_zero_balance_betting")
+        val BIG_HIT_NOTIFY_ENABLED = booleanPreferencesKey("big_hit_notify_enabled")
+        val BIG_HIT_MIN_MULTIPLIER = doublePreferencesKey("big_hit_min_multiplier")
+        val BIG_HIT_SOUND_PROFILE = stringPreferencesKey("big_hit_sound_profile")
+        val TARGET_SOUND_PROFILE = stringPreferencesKey("target_sound_profile")
+        val STOP_SOUND_PROFILE = stringPreferencesKey("stop_sound_profile")
+        val COLLAPSED_DRAWER_SECTIONS = stringSetPreferencesKey("collapsed_drawer_sections")
     }
 
     val settingsFlow: Flow<AppSettings> = context.diceBotDataStore.data
@@ -130,8 +136,11 @@ class SettingsDataStore(private val context: Context) {
                 siteAccessToken = prefs[Keys.SITE_TOKEN] ?: "",
                 houseEdgePercent = (prefs[Keys.HOUSE_EDGE] ?: 1.0).coerceIn(0.0, 10.0),
                 autoVaultEnabled = prefs[Keys.AUTO_VAULT_ENABLED] ?: false,
+                autoVaultTargetBalance = (prefs[Keys.AUTO_VAULT_TARGET_BALANCE] ?: 0.0).coerceAtLeast(0.0),
+                autoVaultFixedAmount = (prefs[Keys.AUTO_VAULT_FIXED_AMOUNT] ?: 0.0).coerceAtLeast(0.0),
                 autoVaultTriggerProfit = (prefs[Keys.AUTO_VAULT_TRIGGER] ?: 0.0).coerceAtLeast(0.0),
                 autoVaultPercent = (prefs[Keys.AUTO_VAULT_PERCENT] ?: 50).coerceIn(5, 100),
+                rotateSeedOnNewSession = prefs[Keys.ROTATE_SEED_NEW_SESSION] ?: false,
                 targetCooldownEnabled = prefs[Keys.TARGET_COOLDOWN_ENABLED] ?: true,
                 below80CooldownEnabled = prefs[Keys.BELOW_80_COOLDOWN_ENABLED] ?: true,
                 cooldownHours = (prefs[Keys.COOLDOWN_HOURS] ?: 6).coerceIn(0, 72),
@@ -159,9 +168,6 @@ class SettingsDataStore(private val context: Context) {
                 tiltWarnLosses = (prefs[Keys.TILT_WARN_LOSSES] ?: 6).coerceIn(0, 50),
                 hapticFeedbackEnabled = prefs[Keys.HAPTIC_ENABLED] ?: true,
                 audibleAlertOnStop = prefs[Keys.AUDIBLE_ALERT] ?: true,
-                floatingHudEnabled = prefs[Keys.FLOATING_HUD_ENABLED] ?: false,
-                floatingHudOpacity = (prefs[Keys.FLOATING_HUD_OPACITY] ?: 0.94f).coerceIn(0.4f, 1.0f),
-                floatingHudMinimized = prefs[Keys.FLOATING_HUD_MINIMIZED] ?: false,
                 alertsWebhookEnabled = prefs[Keys.ALERTS_WEBHOOK_ENABLED] ?: false,
                 webhookUrl = prefs[Keys.WEBHOOK_URL] ?: "",
                 telegramBotToken = prefs[Keys.TELEGRAM_TOKEN] ?: "",
@@ -180,6 +186,13 @@ class SettingsDataStore(private val context: Context) {
                     }
                 },
                 miniAiAgentEnabled = prefs[Keys.MINI_AI_AGENT_ENABLED] ?: true,
+                allowZeroBalanceBetting = prefs[Keys.ALLOW_ZERO_BALANCE_BET] ?: true,
+                bigHitNotifyEnabled = prefs[Keys.BIG_HIT_NOTIFY_ENABLED] ?: true,
+                bigHitMinMultiplier = (prefs[Keys.BIG_HIT_MIN_MULTIPLIER] ?: 50.0).coerceIn(2.0, 9900.0),
+                bigHitSoundProfile = prefs[Keys.BIG_HIT_SOUND_PROFILE] ?: com.example.engine.AlertSoundProfile.CHIME.id,
+                targetSoundProfile = prefs[Keys.TARGET_SOUND_PROFILE] ?: com.example.engine.AlertSoundProfile.CLASSIC_BELL.id,
+                stopSoundProfile = prefs[Keys.STOP_SOUND_PROFILE] ?: com.example.engine.AlertSoundProfile.DOUBLE_BEEP.id,
+                collapsedDrawerSections = prefs[Keys.COLLAPSED_DRAWER_SECTIONS]?.toSet() ?: emptySet(),
             )
         }
 
@@ -323,11 +336,33 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    suspend fun updateAutoVaultConfig(enabled: Boolean, triggerProfit: Double, percent: Int) {
+    suspend fun updateAutoVaultConfig(enabled: Boolean, targetBalance: Double, vaultAmount: Double) {
+        val safeTarget = if (targetBalance.isNaN() || targetBalance.isInfinite()) 0.0 else targetBalance.coerceAtLeast(0.0)
+        val safeAmt = if (vaultAmount.isNaN() || vaultAmount.isInfinite()) 0.0 else vaultAmount.coerceAtLeast(0.0)
         context.diceBotDataStore.edit {
             it[Keys.AUTO_VAULT_ENABLED] = enabled
-            it[Keys.AUTO_VAULT_TRIGGER] = triggerProfit.coerceAtLeast(0.0)
-            it[Keys.AUTO_VAULT_PERCENT] = percent.coerceIn(5, 100)
+            it[Keys.AUTO_VAULT_TARGET_BALANCE] = safeTarget
+            it[Keys.AUTO_VAULT_FIXED_AMOUNT] = safeAmt
+        }
+    }
+
+    suspend fun setRotateSeedOnNewSession(enabled: Boolean) {
+        context.diceBotDataStore.edit { it[Keys.ROTATE_SEED_NEW_SESSION] = enabled }
+    }
+
+    suspend fun setDrawerSectionCollapsed(sectionKey: String, collapsed: Boolean) {
+        context.diceBotDataStore.edit { prefs ->
+            val current = (prefs[Keys.COLLAPSED_DRAWER_SECTIONS] ?: emptySet()).toMutableSet()
+            if (collapsed) current.add(sectionKey) else current.remove(sectionKey)
+            prefs[Keys.COLLAPSED_DRAWER_SECTIONS] = current
+        }
+    }
+
+    suspend fun setDrawerSectionsCollapsed(sectionKeys: Collection<String>, collapsed: Boolean) {
+        context.diceBotDataStore.edit { prefs ->
+            val current = (prefs[Keys.COLLAPSED_DRAWER_SECTIONS] ?: emptySet()).toMutableSet()
+            if (collapsed) current.addAll(sectionKeys) else current.removeAll(sectionKeys.toSet())
+            prefs[Keys.COLLAPSED_DRAWER_SECTIONS] = current
         }
     }
 
@@ -351,21 +386,40 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    suspend fun updateFeedbackAndHud(
+    suspend fun updateFeedbackSettings(
         tiltWarnLosses: Int,
         hapticEnabled: Boolean,
         audibleAlert: Boolean,
-        floatingHudEnabled: Boolean,
-        floatingHudOpacity: Float,
-        floatingHudMinimized: Boolean,
     ) {
         context.diceBotDataStore.edit {
             it[Keys.TILT_WARN_LOSSES] = tiltWarnLosses.coerceIn(0, 50)
             it[Keys.HAPTIC_ENABLED] = hapticEnabled
             it[Keys.AUDIBLE_ALERT] = audibleAlert
-            it[Keys.FLOATING_HUD_ENABLED] = floatingHudEnabled
-            it[Keys.FLOATING_HUD_OPACITY] = floatingHudOpacity.coerceIn(0.4f, 1.0f)
-            it[Keys.FLOATING_HUD_MINIMIZED] = floatingHudMinimized
+        }
+    }
+
+    suspend fun setAllowZeroBalanceBetting(enabled: Boolean) {
+        context.diceBotDataStore.edit { it[Keys.ALLOW_ZERO_BALANCE_BET] = enabled }
+    }
+
+    suspend fun updateAlertSoundAndBigHit(
+        bigHitNotifyEnabled: Boolean,
+        bigHitMinMultiplier: Double,
+        bigHitSoundProfile: String,
+        targetSoundProfile: String,
+        stopSoundProfile: String,
+    ) {
+        val safeMult = if (bigHitMinMultiplier.isNaN() || bigHitMinMultiplier.isInfinite()) {
+            50.0
+        } else {
+            bigHitMinMultiplier.coerceIn(2.0, 9900.0)
+        }
+        context.diceBotDataStore.edit {
+            it[Keys.BIG_HIT_NOTIFY_ENABLED] = bigHitNotifyEnabled
+            it[Keys.BIG_HIT_MIN_MULTIPLIER] = safeMult
+            it[Keys.BIG_HIT_SOUND_PROFILE] = bigHitSoundProfile
+            it[Keys.TARGET_SOUND_PROFILE] = targetSoundProfile
+            it[Keys.STOP_SOUND_PROFILE] = stopSoundProfile
         }
     }
 

@@ -6,17 +6,20 @@ import com.example.viewmodel.AutoBetState
 import com.example.viewmodel.BotControlState
 import com.example.viewmodel.DiceBotUiState
 import com.example.viewmodel.ManualBetState
+import com.example.viewmodel.RightDrawerSection
 import com.example.viewmodel.ScriptControlState
+import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 
 /**
  * Complete snapshot of user-configured play, automation, and script settings persisted across app restarts.
  * Intentionally excludes transient UI minimize/expand states, live session stats, logs, and running flags.
  */
+@JsonClass(generateAdapter = true)
 data class PersistedPlayState(
     val version: Int = 1,
     val selectedTabId: String = DiceTab.MANUAL.id,
+    val rightDrawerSectionName: String = RightDrawerSection.SAFETY.name,
     // Manual tab
     val manualWinChance: Double = 49.5,
     val manualIsRollOver: Boolean = true,
@@ -70,9 +73,7 @@ data class PersistedPlayState(
 )
 
 object PersistedPlayStateCodec {
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
+    private val moshi: Moshi = Moshi.Builder().build()
 
     private val adapter = moshi.adapter(PersistedPlayState::class.java)
 
@@ -80,6 +81,7 @@ object PersistedPlayStateCodec {
         return PersistedPlayState(
             version = 1,
             selectedTabId = state.selectedTab.id,
+            rightDrawerSectionName = state.rightDrawerSection.name,
             manualWinChance = state.manual.winChance,
             manualIsRollOver = state.manual.isRollOver,
             manualBetAmountText = state.manual.betAmountText,
@@ -143,6 +145,9 @@ object PersistedPlayStateCodec {
 
     fun applyToUiState(base: DiceBotUiState, saved: PersistedPlayState): DiceBotUiState {
         val restoredTab = DiceTab.entries.firstOrNull { it.id == saved.selectedTabId } ?: base.selectedTab
+        val restoredRightSection = RightDrawerSection.entries.firstOrNull {
+            it.name.equals(saved.rightDrawerSectionName, ignoreCase = true)
+        } ?: base.rightDrawerSection
         val manualChance = saved.manualWinChance.coerceIn(
             ProvablyFairEngine.MIN_WIN_CHANCE,
             ProvablyFairEngine.MAX_WIN_CHANCE,
@@ -160,6 +165,7 @@ object PersistedPlayStateCodec {
 
         return base.copy(
             selectedTab = restoredTab,
+            rightDrawerSection = restoredRightSection,
             manual = ManualBetState(
                 winChance = manualChance,
                 isRollOver = saved.manualIsRollOver,

@@ -53,10 +53,13 @@ fun ResetSeedRulesCard(
     initiallyExpanded: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    var expanded by remember { mutableStateOf(initiallyExpanded) }
-    val collapseSignal = LocalDrawerCollapseSignal.current
-    LaunchedEffect(collapseSignal.epoch) {
-        if (collapseSignal.epoch > 0) expanded = collapseSignal.expanded
+    var localExpanded by remember { mutableStateOf(initiallyExpanded) }
+    val collapseState = LocalDrawerCollapseState.current
+    val persistedKey = "right_reset_seed"
+    val expanded = if (collapseState.onToggleCollapsed != null) {
+        persistedKey !in collapseState.collapsedKeys
+    } else {
+        localExpanded
     }
     var profitText by remember { mutableStateOf(Formatters.crypto8(rules.afterProfitAmount)) }
     var lossText by remember { mutableStateOf(Formatters.crypto8(rules.afterLossAmount)) }
@@ -74,7 +77,10 @@ fun ResetSeedRulesCard(
         title = "Reset Seed",
         icon = Icons.Default.Autorenew,
         expanded = expanded,
-        onToggleExpanded = { expanded = !expanded },
+        onToggleExpanded = {
+            val cb = collapseState.onToggleCollapsed
+            if (cb != null) cb(persistedKey, expanded) else localExpanded = !localExpanded
+        },
         modifier = modifier,
         testTag = "reset_seed_card_header",
     ) {
@@ -155,10 +161,13 @@ fun BotSpeedCard(
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
-    var expanded by remember { mutableStateOf(initiallyExpanded) }
-    val collapseSignal = LocalDrawerCollapseSignal.current
-    LaunchedEffect(collapseSignal.epoch) {
-        if (collapseSignal.epoch > 0) expanded = collapseSignal.expanded
+    var localExpanded by remember { mutableStateOf(initiallyExpanded) }
+    val collapseState = LocalDrawerCollapseState.current
+    val persistedKey = "right_bot_speed"
+    val expanded = if (collapseState.onToggleCollapsed != null) {
+        persistedKey !in collapseState.collapsedKeys
+    } else {
+        localExpanded
     }
     var speedText by remember { mutableStateOf(String.format(Locale.US, "%.5f", config.betsPerSecond)) }
 
@@ -173,7 +182,10 @@ fun BotSpeedCard(
         title = "Bot Speed",
         icon = Icons.Default.Speed,
         expanded = expanded,
-        onToggleExpanded = { expanded = !expanded },
+        onToggleExpanded = {
+            val cb = collapseState.onToggleCollapsed
+            if (cb != null) cb(persistedKey, expanded) else localExpanded = !localExpanded
+        },
         leadingExtra = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(
@@ -229,17 +241,23 @@ fun ZigZagRulesCard(
     initiallyExpanded: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    var expanded by remember { mutableStateOf(initiallyExpanded) }
-    val collapseSignal = LocalDrawerCollapseSignal.current
-    LaunchedEffect(collapseSignal.epoch) {
-        if (collapseSignal.epoch > 0) expanded = collapseSignal.expanded
+    var localExpanded by remember { mutableStateOf(initiallyExpanded) }
+    val collapseState = LocalDrawerCollapseState.current
+    val persistedKey = "right_zig_zag_high_low"
+    val expanded = if (collapseState.onToggleCollapsed != null) {
+        persistedKey !in collapseState.collapsedKeys
+    } else {
+        localExpanded
     }
 
     CollapsibleAutomationCard(
         title = "Zig Zag / High low",
         icon = Icons.Default.SwapVert,
         expanded = expanded,
-        onToggleExpanded = { expanded = !expanded },
+        onToggleExpanded = {
+            val cb = collapseState.onToggleCollapsed
+            if (cb != null) cb(persistedKey, expanded) else localExpanded = !localExpanded
+        },
         modifier = modifier,
         testTag = "zigzag_card_header",
     ) {

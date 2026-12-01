@@ -50,14 +50,11 @@ import com.example.data.AppSettings
 import com.example.data.CoinRate
 import com.example.data.Formatters
 import com.example.data.ModeStats
-import com.example.engine.BigMultiplierSuggestionState
 import com.example.engine.MiniAiAgentAdvice
-import com.example.engine.MultiplierDroughtItem
 import com.example.engine.ProvablyFairEngine
 import com.example.ui.components.BalanceAndSeedLine
 import com.example.ui.components.BalancePercentAndTargetLine
 import com.example.ui.components.BetAmountField
-import com.example.ui.components.BigMultiplierSuggestionCard
 import com.example.ui.components.CompactNumericInput
 import com.example.ui.components.DiceSliderCard
 import com.example.ui.components.LiveProfitGraphAndStatsCard
@@ -79,10 +76,10 @@ fun AutoScreen(
     state: AutoBetState,
     stats: ModeStats,
     isPlayBlocked: Boolean,
-    bigMultiplierState: BigMultiplierSuggestionState,
     miniAiAdvice: MiniAiAgentAdvice,
     anyRunning: Boolean,
     onOpenBalanceDialog: () -> Unit,
+    onQuickRotateSeed: () -> Unit,
     onOpenClientSeedDialog: () -> Unit,
     onToggleHideSliderChance: () -> Unit,
     onApplyBalancePercent: (String) -> Unit,
@@ -91,9 +88,6 @@ fun AutoScreen(
     onToggleAutobet: () -> Unit,
     onStopRun: () -> Unit,
     onTakeBreak: () -> Unit,
-    onApplyBigMultiplier: (MultiplierDroughtItem) -> Unit,
-    onUpdateTrackedMultipliers: (String) -> Unit,
-    onResetBigMultiplierDroughts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
@@ -107,12 +101,13 @@ fun AutoScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 1st Line: Balance, INR/USD, Change Client Seed
+        // 1st Line: Balance, INR/USD, 1-Click Rotate Pair + Change Client Seed
         item(key = "auto_line1") {
             BalanceAndSeedLine(
                 settings = settings,
                 rate = rate,
                 onOpenBalanceDialog = onOpenBalanceDialog,
+                onQuickRotateSeed = onQuickRotateSeed,
                 onOpenClientSeedDialog = onOpenClientSeedDialog,
             )
         }
@@ -187,18 +182,6 @@ fun AutoScreen(
                     anyRunning = anyRunning,
                     onStopRun = onStopRun,
                     onTakeBreak = onTakeBreak,
-                )
-            }
-        }
-
-        if (settings.bigMultiplierSuggestionEnabled) {
-            item(key = "auto_big_multiplier_suggestion") {
-                BigMultiplierSuggestionCard(
-                    state = bigMultiplierState,
-                    trackedCsv = settings.trackedMultipliersCsv,
-                    onApplySuggestion = onApplyBigMultiplier,
-                    onUpdateMultipliers = onUpdateTrackedMultipliers,
-                    onResetDroughts = onResetBigMultiplierDroughts,
                 )
             }
         }

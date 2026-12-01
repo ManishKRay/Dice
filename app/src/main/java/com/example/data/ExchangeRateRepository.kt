@@ -25,34 +25,44 @@ interface CoinGeckoPriceApi {
 }
 
 class ExchangeRateRepository {
-    private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .build()
+    private val okHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
 
-    private val moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
+    private val moshi by lazy {
+        Moshi.Builder()
+            .addLast(KotlinJsonAdapterFactory())
+            .build()
+    }
 
-    private val api: CoinGeckoPriceApi = Retrofit.Builder()
-        .baseUrl("https://api.coingecko.com/api/v3/")
-        .client(okHttpClient)
-        .addConverterFactory(MoshiConverterFactory.create(moshi))
-        .build()
-        .create(CoinGeckoPriceApi::class.java)
+    private val api: CoinGeckoPriceApi by lazy {
+        Retrofit.Builder()
+            .baseUrl("https://api.coingecko.com/api/v3/")
+            .client(okHttpClient)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(CoinGeckoPriceApi::class.java)
+    }
 
-    fun defaultRates(): Map<SupportedCoin, CoinRate> {
-        return SupportedCoin.entries.associateWith { coin ->
-            if (coin == SupportedCoin.INR) {
-                CoinRate(
-                    usd = 1.0 / SupportedCoin.DEFAULT_USD_TO_INR,
-                    inr = 1.0,
-                )
-            } else {
-                CoinRate(
-                    usd = coin.defaultUsdRate,
-                    inr = coin.defaultUsdRate * SupportedCoin.DEFAULT_USD_TO_INR,
-                )
+    fun defaultRates(): Map<SupportedCoin, CoinRate> = Companion.defaultRates()
+
+    companion object {
+        fun defaultRates(): Map<SupportedCoin, CoinRate> {
+            return SupportedCoin.entries.associateWith { coin ->
+                if (coin == SupportedCoin.INR) {
+                    CoinRate(
+                        usd = 1.0 / SupportedCoin.DEFAULT_USD_TO_INR,
+                        inr = 1.0,
+                    )
+                } else {
+                    CoinRate(
+                        usd = coin.defaultUsdRate,
+                        inr = coin.defaultUsdRate * SupportedCoin.DEFAULT_USD_TO_INR,
+                    )
+                }
             }
         }
     }

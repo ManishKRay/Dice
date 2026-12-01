@@ -1,13 +1,8 @@
 package com.example.ui
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioManager
-import android.media.ToneGenerator
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,10 +28,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.VpnKey
@@ -47,6 +43,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -64,7 +61,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,8 +89,6 @@ import com.example.data.CoinRate
 import com.example.data.DiceTab
 import com.example.data.Formatters
 import com.example.data.SupportedCoin
-import com.example.service.FloatingHudOverlayBridge
-import com.example.service.FloatingHudOverlayService
 import com.example.ui.components.AdaptiveNavigationRail
 import com.example.ui.components.AmoledScreenSaverOverlay
 import com.example.ui.components.AppDrawerContent
@@ -102,14 +96,15 @@ import com.example.ui.components.AppLockOverlay
 import com.example.ui.components.BalanceAndCoinDialog
 import com.example.ui.components.ClientSeedDialog
 import com.example.ui.components.CompactBottomNavBar
-import com.example.ui.components.FloatingMiniHud
 import com.example.ui.components.PlayBlockBanner
 import com.example.ui.components.RightSafetyDrawerContent
 import com.example.ui.components.TenPercentActiveStrip
 import com.example.ui.screens.AutoScreen
 import com.example.ui.screens.BotScreen
+import com.example.ui.screens.GoalTrackerScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.ManualScreen
+import com.example.ui.screens.MultiplierGapFinderScreen
 import com.example.ui.screens.ScriptScreen
 import com.example.ui.screens.StrategyScreen
 import com.example.ui.screens.VerifyScreen
@@ -128,7 +123,6 @@ fun DiceBotApp(
     val betHistory by viewModel.betHistory.collectAsStateWithLifecycle()
     val strategies by viewModel.strategies.collectAsStateWithLifecycle()
     val savedScripts by viewModel.savedScripts.collectAsStateWithLifecycle()
-    val isSystemOverlayRunning by FloatingHudOverlayBridge.isOverlayRunning.collectAsStateWithLifecycle()
 
     val leftDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val rightDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -140,103 +134,31 @@ fun DiceBotApp(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { _ ->
-        // Foreground service still runs safely even if user declines Android 13+ notification visibility
+        // Notifications and foreground service still operate safely if declined
     }
 
     val ensureNotificationPermissionIfNeeded = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
-
-    var canDrawOverApps by remember { mutableStateOf(FloatingHudOverlayService.canDrawOverlays(context)) }
-
-    val overlayPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) {
-        canDrawOverApps = FloatingHudOverlayService.canDrawOverlays(context)
-        viewModel.syncFloatingHudService()
-        // Android 11+ / OEMs can take ~300-450ms after returning from Settings to update Settings.canDrawOverlays
-        scope.launch {
-            kotlinx.coroutines.delay(450L)
-            canDrawOverApps = FloatingHudOverlayService.canDrawOverlays(context)
-            viewModel.syncFloatingHudService()
-            if (canDrawOverApps) {
-                ensureNotificationPermissionIfNeeded()
-            }
-        }
-    }
-
-    val requestOverlayPermission = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !FloatingHudOverlayService.canDrawOverlays(context)) {
             try {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:${context.packageName}"),
-                )
-                overlayPermissionLauncher.launch(intent)
-            } catch (_: Exception) {
-                // Fallback handled by in-app Mini-HUD
-            }
-        } else {
-            canDrawOverApps = true
-            viewModel.syncFloatingHudService()
-        }
-    }
-
-    val toggleFloatingHudWithPermission: (Boolean) -> Unit = { enable ->
-        val hasOverlayPerm = FloatingHudOverlayService.canDrawOverlays(context)
-        canDrawOverApps = hasOverlayPerm
-        viewModel.updateFeedbackAndHud(
-            tiltWarnLosses = settings.tiltWarnLosses,
-            hapticEnabled = settings.hapticFeedbackEnabled,
-            audibleAlert = settings.audibleAlertOnStop,
-            floatingHudEnabled = enable,
-            floatingHudOpacity = settings.floatingHudOpacity,
-            floatingHudMinimized = settings.floatingHudMinimized,
-        )
-        if (enable) {
-            if (!hasOverlayPerm) {
-                // Launch overlay permission ALONE so it never collides with Android 13+ notification prompt
-                scope.launch {
-                    snackbarHostState.showSnackbar(
-                        message = "Enable 'Display over other apps' so the Floating Icon & Mini-HUD shows over any app",
-                        duration = SnackbarDuration.Short,
-                    )
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
-                requestOverlayPermission()
-            } else {
-                ensureNotificationPermissionIfNeeded()
+            } catch (_: Exception) {
+                // Never crash if permission launcher cannot launch during drawer/IME transition
             }
         }
     }
 
-    // Keep system Floating Icon/HUD synchronized and flush saved play settings when switching apps
+    // Flush saved play settings and remembered drawer tab immediately when switching apps
     val lifecycleOwner = LocalLifecycleOwner.current
-    val latestFloatingHudEnabled by rememberUpdatedState(settings.floatingHudEnabled)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    canDrawOverApps = FloatingHudOverlayService.canDrawOverlays(context)
-                    viewModel.syncFloatingHudService()
-                }
-                Lifecycle.Event.ON_PAUSE -> {
-                    viewModel.flushPersistedPlayState()
-                    if (latestFloatingHudEnabled &&
-                        FloatingHudOverlayService.canDrawOverlays(context) &&
-                        !FloatingHudOverlayBridge.isOverlayRunning.value
-                    ) {
-                        FloatingHudOverlayService.start(context)
-                    }
-                }
-                else -> Unit
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                viewModel.flushPersistedPlayState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -303,28 +225,8 @@ fun DiceBotApp(
         }
     }
 
-    // Safe Haptic & Audible Beep Alert on Stop
-    LaunchedEffect(uiState.lastStopAlertEventId) {
-        if (uiState.lastStopAlertEventId > 0L) {
-            if (settings.hapticFeedbackEnabled) {
-                try {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                } catch (_: Exception) {
-                    // Ignore
-                }
-            }
-            if (settings.audibleAlertOnStop) {
-                try {
-                    val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70)
-                    tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 220)
-                    kotlinx.coroutines.delay(300L)
-                    tg.release()
-                } catch (_: Exception) {
-                    // Ignore audio hardware restrictions
-                }
-            }
-        }
-    }
+    // Stop/Guard/Big-Hit custom sound profiles & vibration patterns are handled directly
+    // by AlertSoundEngine inside DiceBotViewModel (so they also fire cleanly with screen off).
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isNarrowPhone = maxWidth < 380.dp
@@ -338,54 +240,81 @@ fun DiceBotApp(
                 drawerState = rightDrawerState,
                 gesturesEnabled = rightDrawerState.isOpen || !leftDrawerState.isOpen,
                 drawerContent = {
-                    RightSafetyDrawerContent(
-                        settings = settings,
-                        selectedSection = uiState.rightDrawerSection,
-                        playBlockStatus = uiState.playBlockStatus,
-                        siteConnection = uiState.siteConnection,
-                        isConnectingSite = uiState.isConnectingSite,
-                        resetSeedRules = uiState.resetSeedRules,
-                        botSpeedConfig = uiState.botSpeedConfig,
-                        zigZagRules = uiState.zigZagRules,
-                        onSelectSection = viewModel::selectRightDrawerSection,
-                        onSaveBetSafetyLimits = viewModel::updateSafetySettings,
-                        onSetLossStreakSuggestion = viewModel::setLossStreakSuggestion,
-                        onToggleTargetCooldown = viewModel::setTargetCooldownEnabled,
-                        onToggleBelow80Cooldown = viewModel::setBelow80CooldownEnabled,
-                        onSetCooldownDuration = viewModel::setCooldownDuration,
-                        onTakeBreakNow = viewModel::takeBreakNow,
-                        onResetReferenceBalance = viewModel::resetReferenceBalanceToCurrent,
-                        onResetDailyWeeklyNet = viewModel::resetDailyWeeklyNet,
-                        onTogglePlayWithTenPercent = viewModel::setPlayWithTenPercent,
-                        onSetManualBetDelaySec = viewModel::setManualBetDelaySec,
-                        onSaveExtendedGuards = viewModel::updateExtendedGuards,
-                        onSaveNightBan = viewModel::setNightBanConfig,
-                        onConfigureAppLock = viewModel::configureAppLock,
-                        onLockAppNow = viewModel::lockAppNow,
-                        onSelectCoin = viewModel::selectCoin,
-                        onSaveAndTestSite = viewModel::saveAndTestSiteConnection,
-                        onSaveQuickSite = viewModel::updateSiteQuickConfig,
-                        onSaveAutoVault = viewModel::updateAutoVaultConfig,
-                        onVaultNow = viewModel::vaultNow,
-                        onUpdateResetSeedRules = viewModel::updateResetSeedRules,
-                        onUpdateBotSpeedConfig = viewModel::updateBotSpeedConfig,
-                        onUpdateZigZagRules = viewModel::updateZigZagRules,
-                        onToggleFloatingHud = toggleFloatingHudWithPermission,
-                        onUpdateFeedbackAndHud = viewModel::updateFeedbackAndHud,
-                        onUpdateBackgroundRun = { bgEnabled, keepAwake, alwaysKeepAlive ->
-                            if (bgEnabled || alwaysKeepAlive) ensureNotificationPermissionIfNeeded()
-                            viewModel.updateBackgroundRunConfig(bgEnabled, keepAwake, alwaysKeepAlive)
-                        },
-                        onRequestOverlayPermission = requestOverlayPermission,
-                        onLaunchAmoledSaver = { viewModel.setAmoledSaverActive(true) },
-                        onSaveWebhookAlerts = viewModel::saveWebhookAlerts,
-                        onTestWebhookAlerts = viewModel::testWebhookAlerts,
-                        onExportConfigJson = viewModel::exportConfigJson,
-                        onImportConfigJson = viewModel::importConfigJson,
-                        onResetAppSettings = viewModel::resetAppSettings,
-                        onCloseDrawer = { scope.launch { rightDrawerState.close() } },
-                        drawerWidth = rightDrawerWidth,
-                    )
+                    if (rightDrawerState.isOpen || rightDrawerState.isAnimationRunning) {
+                        RightSafetyDrawerContent(
+                            settings = settings,
+                            selectedSection = uiState.rightDrawerSection,
+                            playBlockStatus = uiState.playBlockStatus,
+                            siteConnection = uiState.siteConnection,
+                            isConnectingSite = uiState.isConnectingSite,
+                            resetSeedRules = uiState.resetSeedRules,
+                            botSpeedConfig = uiState.botSpeedConfig,
+                            zigZagRules = uiState.zigZagRules,
+                            customSuggestionRules = uiState.customSuggestionRules,
+                            onSelectSection = viewModel::selectRightDrawerSection,
+                            onSetDrawerSectionCollapsed = viewModel::setDrawerSectionCollapsed,
+                            onSetDrawerSectionsCollapsed = viewModel::setDrawerSectionsCollapsed,
+                            onSaveBetSafetyLimits = viewModel::updateSafetySettings,
+                            onSetLossStreakSuggestion = viewModel::setLossStreakSuggestion,
+                            onToggleTargetCooldown = viewModel::setTargetCooldownEnabled,
+                            onToggleBelow80Cooldown = viewModel::setBelow80CooldownEnabled,
+                            onSetCooldownDuration = viewModel::setCooldownDuration,
+                            onTakeBreakNow = viewModel::takeBreakNow,
+                            onResetReferenceBalance = viewModel::resetReferenceBalanceToCurrent,
+                            onResetDailyWeeklyNet = viewModel::resetDailyWeeklyNet,
+                            onTogglePlayWithTenPercent = viewModel::setPlayWithTenPercent,
+                            onToggleAllowZeroBalanceBetting = viewModel::setAllowZeroBalanceBetting,
+                            onSetManualBetDelaySec = viewModel::setManualBetDelaySec,
+                            onSaveExtendedGuards = viewModel::updateExtendedGuards,
+                            onSaveNightBan = viewModel::setNightBanConfig,
+                            onConfigureAppLock = viewModel::configureAppLock,
+                            onLockAppNow = viewModel::lockAppNow,
+                            onSelectCoin = viewModel::selectCoin,
+                            onSaveAndTestSite = viewModel::saveAndTestSiteConnection,
+                            onSaveQuickSite = viewModel::updateSiteQuickConfig,
+                            onSaveAutoVault = viewModel::updateAutoVaultConfig,
+                            onVaultNow = viewModel::vaultNow,
+                            onToggleRotateSeedOnNewSession = viewModel::setRotateSeedOnNewSession,
+                            onQuickRotateSeedPair = viewModel::quickRotateClientAndSeedPair,
+                            onUpdateResetSeedRules = viewModel::updateResetSeedRules,
+                            onUpdateBotSpeedConfig = viewModel::updateBotSpeedConfig,
+                            onUpdateZigZagRules = viewModel::updateZigZagRules,
+                            onUpdateFeedbackSettings = viewModel::updateFeedbackSettings,
+                            onUpdateBackgroundRun = { bgEnabled, keepAwake, alwaysKeepAlive ->
+                                if (bgEnabled || alwaysKeepAlive) ensureNotificationPermissionIfNeeded()
+                                viewModel.updateBackgroundRunConfig(bgEnabled, keepAwake, alwaysKeepAlive)
+                            },
+                            onLaunchAmoledSaver = { viewModel.setAmoledSaverActive(true) },
+                            onAddOrUpdateSuggestionRule = { rule ->
+                                if (rule.notifyEnabled) ensureNotificationPermissionIfNeeded()
+                                viewModel.addOrUpdateSuggestionRule(rule)
+                            },
+                            onToggleSuggestionRule = { ruleId, enabled ->
+                                if (enabled) ensureNotificationPermissionIfNeeded()
+                                viewModel.toggleSuggestionRule(ruleId, enabled)
+                            },
+                            onDeleteSuggestionRule = viewModel::deleteSuggestionRule,
+                            onTestSuggestionRule = { rule ->
+                                if (rule.notifyEnabled) ensureNotificationPermissionIfNeeded()
+                                viewModel.testSuggestionRule(rule)
+                            },
+                            onResetTriggeredSuggestionRules = viewModel::resetTriggeredSuggestionRules,
+                            onUpdateAlertSoundAndBigHit = { bigHitEnabled, minMult, bigSound, targetSound, stopSound ->
+                                if (bigHitEnabled) ensureNotificationPermissionIfNeeded()
+                                viewModel.updateAlertSoundAndBigHit(bigHitEnabled, minMult, bigSound, targetSound, stopSound)
+                            },
+                            onTestAlertSoundProfile = viewModel::testAlertSoundProfile,
+                            onSaveWebhookAlerts = viewModel::saveWebhookAlerts,
+                            onTestWebhookAlerts = viewModel::testWebhookAlerts,
+                            onExportConfigJson = viewModel::exportConfigJson,
+                            onImportConfigJson = viewModel::importConfigJson,
+                            onResetAppSettings = viewModel::resetAppSettings,
+                            onCloseDrawer = { scope.launch { rightDrawerState.close() } },
+                            drawerWidth = rightDrawerWidth,
+                        )
+                    } else {
+                        ModalDrawerSheet(modifier = Modifier.width(rightDrawerWidth)) {}
+                    }
                 },
             ) {
                 // Restore LTR for the left drawer and entire app UI
@@ -394,18 +323,21 @@ fun DiceBotApp(
                         drawerState = leftDrawerState,
                         gesturesEnabled = !rightDrawerState.isOpen,
                         drawerContent = {
-                            AppDrawerContent(
-                                settings = settings,
-                                onToggleDarkMode = viewModel::setDarkMode,
-                                onToggleShowInr = viewModel::setShowInr,
-                                onToggleShowUsd = viewModel::setShowUsd,
-                                onToggleHideSliderChance = viewModel::setHideSliderAndChance,
-                                onToggleBigMultiplierSuggestion = viewModel::setBigMultiplierSuggestionEnabled,
-                                onToggleMiniAiAgent = viewModel::setMiniAiAgentEnabled,
-                                onToggleFloatingHud = toggleFloatingHudWithPermission,
-                                onToggleTabHidden = viewModel::setTabHidden,
-                                drawerWidth = leftDrawerWidth,
-                            )
+                            if (leftDrawerState.isOpen || leftDrawerState.isAnimationRunning) {
+                                AppDrawerContent(
+                                    settings = settings,
+                                    onToggleDarkMode = viewModel::setDarkMode,
+                                    onToggleShowInr = viewModel::setShowInr,
+                                    onToggleShowUsd = viewModel::setShowUsd,
+                                    onToggleMiniAiAgent = viewModel::setMiniAiAgentEnabled,
+                                    onToggleTabHidden = viewModel::setTabHidden,
+                                    onSetDrawerSectionCollapsed = viewModel::setDrawerSectionCollapsed,
+                                    onSetDrawerSectionsCollapsed = viewModel::setDrawerSectionsCollapsed,
+                                    drawerWidth = leftDrawerWidth,
+                                )
+                            } else {
+                                ModalDrawerSheet(modifier = Modifier.width(leftDrawerWidth)) {}
+                            }
                         },
                     ) {
                         Scaffold(
@@ -419,15 +351,14 @@ fun DiceBotApp(
                                     isSiteConnected = uiState.siteConnection.isConnected,
                                     isDarkMode = settings.isDarkMode,
                                     anyRunning = anyRunning,
-                                    floatingHudEnabled = settings.floatingHudEnabled,
                                     safetyActiveBadge = safetyHighlight,
                                     isPlayBlocked = uiState.playBlockStatus.isBlocked,
                                     isNarrowPhone = isNarrowPhone,
                                     onOpenLeftDrawer = { scope.launch { leftDrawerState.open() } },
                                     onOpenSiteLogin = { openRightDrawerAt(RightDrawerSection.SITE_API) },
                                     onLaunchAmoledSaver = { viewModel.setAmoledSaverActive(true) },
-                                    onToggleFloatingHud = { toggleFloatingHudWithPermission(!settings.floatingHudEnabled) },
-                                    onOpenRightSafetyDrawer = { openRightDrawerAt(RightDrawerSection.SAFETY) },
+                                    // Always land on the exact remembered tab & remembered sections!
+                                    onOpenRightSafetyDrawer = { scope.launch { rightDrawerState.open() } },
                                     onToggleDarkMode = { viewModel.setDarkMode(!settings.isDarkMode) },
                                     onEmergencyStop = { viewModel.stopAllRunners("All active runs stopped") },
                                 )
@@ -474,6 +405,13 @@ fun DiceBotApp(
                                         )
                                     }
 
+                                    uiState.activeSuggestionBanner?.let { bannerText ->
+                                        InAppAlertBanner(
+                                            message = bannerText,
+                                            onDismiss = viewModel::dismissSuggestionBanner,
+                                        )
+                                    }
+
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
@@ -488,10 +426,10 @@ fun DiceBotApp(
                                                 stats = uiState.statsFor(BetMode.MANUAL),
                                                 isPlayBlocked = uiState.playBlockStatus.isBlocked,
                                                 manualCooldownRemainingMs = uiState.manualCooldownRemainingMs,
-                                                bigMultiplierState = uiState.bigMultiplierState,
                                                 miniAiAdvice = uiState.miniAiAdvice,
                                                 anyRunning = anyRunning,
                                                 onOpenBalanceDialog = { showBalanceDialog = true },
+                                                onQuickRotateSeed = viewModel::quickRotateClientAndSeedPair,
                                                 onOpenClientSeedDialog = { showSeedDialog = true },
                                                 onToggleHideSliderChance = { viewModel.setHideSliderAndChance(!settings.hideSliderAndChance) },
                                                 onPercentChange = viewModel::applyManualBalancePercent,
@@ -508,9 +446,6 @@ fun DiceBotApp(
                                                 onPlaceBet = { viewModel.placeManualBet() },
                                                 onStopRun = { viewModel.stopAllRunners("Stopped by Offline Mini AI Agent") },
                                                 onTakeBreak = viewModel::takeBreakNow,
-                                                onApplyBigMultiplier = viewModel::applyBigMultiplierSuggestion,
-                                                onUpdateTrackedMultipliers = viewModel::updateTrackedMultipliers,
-                                                onResetBigMultiplierDroughts = viewModel::resetBigMultiplierDroughts,
                                             )
 
                                             DiceTab.AUTO -> AutoScreen(
@@ -519,10 +454,10 @@ fun DiceBotApp(
                                                 state = uiState.auto,
                                                 stats = uiState.statsFor(BetMode.AUTO),
                                                 isPlayBlocked = uiState.playBlockStatus.isBlocked,
-                                                bigMultiplierState = uiState.bigMultiplierState,
                                                 miniAiAdvice = uiState.miniAiAdvice,
                                                 anyRunning = anyRunning,
                                                 onOpenBalanceDialog = { showBalanceDialog = true },
+                                                onQuickRotateSeed = viewModel::quickRotateClientAndSeedPair,
                                                 onOpenClientSeedDialog = { showSeedDialog = true },
                                                 onToggleHideSliderChance = { viewModel.setHideSliderAndChance(!settings.hideSliderAndChance) },
                                                 onApplyBalancePercent = viewModel::applyAutoBalancePercent,
@@ -531,9 +466,6 @@ fun DiceBotApp(
                                                 onToggleAutobet = viewModel::toggleAutobet,
                                                 onStopRun = { viewModel.stopAllRunners("Stopped by Offline Mini AI Agent") },
                                                 onTakeBreak = viewModel::takeBreakNow,
-                                                onApplyBigMultiplier = viewModel::applyBigMultiplierSuggestion,
-                                                onUpdateTrackedMultipliers = viewModel::updateTrackedMultipliers,
-                                                onResetBigMultiplierDroughts = viewModel::resetBigMultiplierDroughts,
                                             )
 
                                             DiceTab.BOT -> BotScreen(
@@ -545,10 +477,10 @@ fun DiceBotApp(
                                                 resetSeedRules = uiState.resetSeedRules,
                                                 botSpeedConfig = uiState.botSpeedConfig,
                                                 zigZagRules = uiState.zigZagRules,
-                                                bigMultiplierState = uiState.bigMultiplierState,
                                                 miniAiAdvice = uiState.miniAiAdvice,
                                                 anyRunning = anyRunning,
                                                 onOpenBalanceDialog = { showBalanceDialog = true },
+                                                onQuickRotateSeed = viewModel::quickRotateClientAndSeedPair,
                                                 onOpenClientSeedDialog = { showSeedDialog = true },
                                                 onApplyBalancePercent = viewModel::applyBotBalancePercent,
                                                 onUpdateBotState = viewModel::updateBotState,
@@ -560,9 +492,6 @@ fun DiceBotApp(
                                                 onToggleBot = viewModel::toggleBotRunner,
                                                 onStopRun = { viewModel.stopAllRunners("Stopped by Offline Mini AI Agent") },
                                                 onTakeBreak = viewModel::takeBreakNow,
-                                                onApplyBigMultiplier = viewModel::applyBigMultiplierSuggestion,
-                                                onUpdateTrackedMultipliers = viewModel::updateTrackedMultipliers,
-                                                onResetBigMultiplierDroughts = viewModel::resetBigMultiplierDroughts,
                                             )
 
                                             DiceTab.SCRIPT -> ScriptScreen(
@@ -573,6 +502,7 @@ fun DiceBotApp(
                                                 isPlayBlocked = uiState.playBlockStatus.isBlocked,
                                                 savedScripts = savedScripts,
                                                 onOpenBalanceDialog = { showBalanceDialog = true },
+                                                onQuickRotateSeed = viewModel::quickRotateClientAndSeedPair,
                                                 onOpenClientSeedDialog = { showSeedDialog = true },
                                                 onToggleGraph = viewModel::toggleScriptGraph,
                                                 onResetStats = { viewModel.resetModeStats(BetMode.SCRIPT) },
@@ -603,13 +533,40 @@ fun DiceBotApp(
                                                 onOpenAlertsSetup = { openRightDrawerAt(RightDrawerSection.ALERTS) },
                                             )
 
-                                        DiceTab.VERIFY -> VerifyScreen(
-                                            seedState = uiState.seedState,
-                                            verifyState = uiState.verify,
-                                            onRotateSeedPair = { viewModel.rotateSeedPair() },
-                                            onUpdateVerifyInputs = viewModel::updateVerifyInputs,
-                                            onRunVerification = viewModel::runVerification,
-                                        )
+                                            DiceTab.GAPS -> MultiplierGapFinderScreen(
+                                                settings = settings,
+                                                gapState = uiState.multiplierGapState,
+                                                activeBoardWinChance = uiState.manual.winChance,
+                                                activeBoardIsRollOver = uiState.manual.isRollOver,
+                                                historyRollsCount = betHistory.size,
+                                                onSetTargetLive = viewModel::applyGapFinderTargetLive,
+                                                onAddCustomMultiplier = viewModel::addCustomGapMultiplier,
+                                                onEditMultiplier = viewModel::editGapMultiplier,
+                                                onReplaceMultipliers = viewModel::replaceGapMultipliers,
+                                                onRemoveCustomMultiplier = viewModel::removeCustomGapMultiplier,
+                                                onSetGapFactor = viewModel::setGapAlertFactor,
+                                                onResetGapTracker = viewModel::resetMultiplierGapTracker,
+                                                onLoadHistoryIntoGapTracker = viewModel::loadHistoryIntoGapTracker,
+                                                onOpenManualBoard = { viewModel.selectTab(DiceTab.MANUAL) },
+                                            )
+
+                                            DiceTab.GOAL -> GoalTrackerScreen(
+                                                settings = settings,
+                                                goalPlan = uiState.goalPlan,
+                                                onUpdateGoalConfig = viewModel::updateGoalPlanConfig,
+                                                onLogGoalDay = viewModel::logGoalDayProgress,
+                                                onClearAllGoalLogs = viewModel::clearAllGoalLogs,
+                                            )
+
+                                            DiceTab.VERIFY -> VerifyScreen(
+                                                seedState = uiState.seedState,
+                                                verifyState = uiState.verify,
+                                                onRotateSeedPair = { viewModel.rotateSeedPair() },
+                                                onLoadActiveSeed = viewModel::loadActiveSeedIntoVerifier,
+                                                onLoadPreviousSeed = viewModel::loadPreviousSeedIntoVerifier,
+                                                onUpdateVerifyInputs = viewModel::updateVerifyInputs,
+                                                onRunVerification = viewModel::runVerification,
+                                            )
 
                                             DiceTab.HISTORY -> HistoryScreen(
                                                 records = betHistory,
@@ -624,38 +581,6 @@ fun DiceBotApp(
                     }
                 }
             }
-        }
-
-        // In-App Draggable Floating Mini-HUD fallback (shown only if system overlay is not active)
-        if (settings.floatingHudEnabled && !isSystemOverlayRunning && !uiState.isAppLocked && !uiState.isAmoledSaverActive) {
-            FloatingMiniHud(
-                balance = settings.balance,
-                coinSymbol = settings.selectedCoin.symbol,
-                stats = uiState.statsFor(activeRunningMode),
-                anyRunning = anyRunning,
-                isPlayBlocked = uiState.playBlockStatus.isBlocked,
-                opacity = settings.floatingHudOpacity,
-                startMinimized = settings.floatingHudMinimized,
-                canDrawOverApps = canDrawOverApps,
-                onRequestOverlayPermission = requestOverlayPermission,
-                onQuickBetOrStop = {
-                    if (anyRunning) {
-                        viewModel.stopAllRunners("Stopped from Mini-HUD")
-                    } else {
-                        viewModel.placeManualBet()
-                    }
-                },
-                onCloseHud = {
-                    viewModel.updateFeedbackAndHud(
-                        tiltWarnLosses = settings.tiltWarnLosses,
-                        hapticEnabled = settings.hapticFeedbackEnabled,
-                        audibleAlert = settings.audibleAlertOnStop,
-                        floatingHudEnabled = false,
-                        floatingHudOpacity = settings.floatingHudOpacity,
-                        floatingHudMinimized = settings.floatingHudMinimized,
-                    )
-                },
-            )
         }
 
         // Pure #000000 AMOLED Black Screen Saver overlay
@@ -686,9 +611,12 @@ fun DiceBotApp(
         ClientSeedDialog(
             seedState = uiState.seedState,
             siteConnection = uiState.siteConnection,
+            rotateSeedOnNewSession = settings.rotateSeedOnNewSession,
+            onToggleRotateSeedOnNewSession = viewModel::setRotateSeedOnNewSession,
             onDismiss = { showSeedDialog = false },
             onUpdateClientSeed = viewModel::updateClientSeed,
             onRotateSeedPair = { custom -> viewModel.rotateSeedPair(custom) },
+            onOpenVerifyTab = { viewModel.selectTab(DiceTab.VERIFY) },
         )
     }
 
@@ -731,19 +659,72 @@ fun DiceBotApp(
 }
 
 @Composable
+private fun InAppAlertBanner(
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+            .testTag("in_app_suggestion_banner"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.NotificationsActive,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(32.dp)
+                    .testTag("dismiss_suggestion_banner_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss notification",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DiceBotTopBar(
     siteDomain: String,
     isSiteConnected: Boolean,
     isDarkMode: Boolean,
     anyRunning: Boolean,
-    floatingHudEnabled: Boolean,
     safetyActiveBadge: Boolean,
     isPlayBlocked: Boolean,
     isNarrowPhone: Boolean,
     onOpenLeftDrawer: () -> Unit,
     onOpenSiteLogin: () -> Unit,
     onLaunchAmoledSaver: () -> Unit,
-    onToggleFloatingHud: () -> Unit,
     onOpenRightSafetyDrawer: () -> Unit,
     onToggleDarkMode: () -> Unit,
     onEmergencyStop: () -> Unit,
@@ -896,21 +877,6 @@ private fun DiceBotTopBar(
                             imageVector = Icons.Default.Bedtime,
                             contentDescription = "Launch AMOLED Black Screen Saver",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(actionIconSize),
-                        )
-                    }
-
-                    // Floating Mini-HUD quick toggle button
-                    IconButton(
-                        onClick = onToggleFloatingHud,
-                        modifier = Modifier
-                            .size(actionBtnSize)
-                            .testTag("topbar_floating_hud_toggle"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PictureInPictureAlt,
-                            contentDescription = "Toggle Floating Mini-HUD",
-                            tint = if (floatingHudEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(actionIconSize),
                         )
                     }

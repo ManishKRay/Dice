@@ -33,13 +33,10 @@ import com.example.data.AppSettings
 import com.example.data.CoinRate
 import com.example.data.Formatters
 import com.example.data.ModeStats
-import com.example.engine.BigMultiplierSuggestionState
 import com.example.engine.MiniAiAgentAdvice
-import com.example.engine.MultiplierDroughtItem
 import com.example.ui.components.BalanceAndSeedLine
 import com.example.ui.components.BalancePercentAndTargetLine
 import com.example.ui.components.BetAmountField
-import com.example.ui.components.BigMultiplierSuggestionCard
 import com.example.ui.components.CompactNumericInput
 import com.example.ui.components.DiceSliderCard
 import com.example.ui.components.LiveProfitGraphAndStatsCard
@@ -60,10 +57,10 @@ fun ManualScreen(
     stats: ModeStats,
     isPlayBlocked: Boolean,
     manualCooldownRemainingMs: Long,
-    bigMultiplierState: BigMultiplierSuggestionState,
     miniAiAdvice: MiniAiAgentAdvice,
     anyRunning: Boolean,
     onOpenBalanceDialog: () -> Unit,
+    onQuickRotateSeed: () -> Unit,
     onOpenClientSeedDialog: () -> Unit,
     onToggleHideSliderChance: () -> Unit,
     onPercentChange: (String) -> Unit,
@@ -80,9 +77,6 @@ fun ManualScreen(
     onPlaceBet: () -> Unit,
     onStopRun: () -> Unit,
     onTakeBreak: () -> Unit,
-    onApplyBigMultiplier: (MultiplierDroughtItem) -> Unit,
-    onUpdateTrackedMultipliers: (String) -> Unit,
-    onResetBigMultiplierDroughts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
@@ -96,12 +90,13 @@ fun ManualScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 1st Line: Balance, /INR, /USD, Change Client Seed button
+        // 1st Line: Balance, /INR, /USD, 1-Click Rotate Pair + Change Client Seed button
         item(key = "manual_line1") {
             BalanceAndSeedLine(
                 settings = settings,
                 rate = rate,
                 onOpenBalanceDialog = onOpenBalanceDialog,
+                onQuickRotateSeed = onQuickRotateSeed,
                 onOpenClientSeedDialog = onOpenClientSeedDialog,
             )
         }
@@ -171,19 +166,6 @@ fun ManualScreen(
                     anyRunning = anyRunning,
                     onStopRun = onStopRun,
                     onTakeBreak = onTakeBreak,
-                )
-            }
-        }
-
-        // Big Multiplier Roll Suggestion (5x - 9900x Drought Tracker)
-        if (settings.bigMultiplierSuggestionEnabled) {
-            item(key = "manual_big_multiplier_suggestion") {
-                BigMultiplierSuggestionCard(
-                    state = bigMultiplierState,
-                    trackedCsv = settings.trackedMultipliersCsv,
-                    onApplySuggestion = onApplyBigMultiplier,
-                    onUpdateMultipliers = onUpdateTrackedMultipliers,
-                    onResetDroughts = onResetBigMultiplierDroughts,
                 )
             }
         }

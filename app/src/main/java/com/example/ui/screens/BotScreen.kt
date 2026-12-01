@@ -44,13 +44,10 @@ import com.example.data.Formatters
 import com.example.data.ModeStats
 import com.example.data.ResetSeedRules
 import com.example.data.ZigZagRules
-import com.example.engine.BigMultiplierSuggestionState
 import com.example.engine.MiniAiAgentAdvice
-import com.example.engine.MultiplierDroughtItem
 import com.example.engine.ProvablyFairEngine
 import com.example.ui.components.BalanceAndSeedLine
 import com.example.ui.components.BalancePercentAndTargetLine
-import com.example.ui.components.BigMultiplierSuggestionCard
 import com.example.ui.components.BotSpeedCard
 import com.example.ui.components.CompactNumericInput
 import com.example.ui.components.LiveProfitGraphAndStatsCard
@@ -75,10 +72,10 @@ fun BotScreen(
     resetSeedRules: ResetSeedRules,
     botSpeedConfig: BotSpeedConfig,
     zigZagRules: ZigZagRules,
-    bigMultiplierState: BigMultiplierSuggestionState,
     miniAiAdvice: MiniAiAgentAdvice,
     anyRunning: Boolean,
     onOpenBalanceDialog: () -> Unit,
+    onQuickRotateSeed: () -> Unit,
     onOpenClientSeedDialog: () -> Unit,
     onApplyBalancePercent: (String) -> Unit,
     onUpdateBotState: ((BotControlState) -> BotControlState) -> Unit,
@@ -90,9 +87,6 @@ fun BotScreen(
     onToggleBot: () -> Unit,
     onStopRun: () -> Unit,
     onTakeBreak: () -> Unit,
-    onApplyBigMultiplier: (MultiplierDroughtItem) -> Unit,
-    onUpdateTrackedMultipliers: (String) -> Unit,
-    onResetBigMultiplierDroughts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
@@ -111,6 +105,7 @@ fun BotScreen(
                 settings = settings,
                 rate = rate,
                 onOpenBalanceDialog = onOpenBalanceDialog,
+                onQuickRotateSeed = onQuickRotateSeed,
                 onOpenClientSeedDialog = onOpenClientSeedDialog,
             )
         }
@@ -141,18 +136,6 @@ fun BotScreen(
                     anyRunning = anyRunning,
                     onStopRun = onStopRun,
                     onTakeBreak = onTakeBreak,
-                )
-            }
-        }
-
-        if (settings.bigMultiplierSuggestionEnabled) {
-            item(key = "bot_big_multiplier_suggestion") {
-                BigMultiplierSuggestionCard(
-                    state = bigMultiplierState,
-                    trackedCsv = settings.trackedMultipliersCsv,
-                    onApplySuggestion = onApplyBigMultiplier,
-                    onUpdateMultipliers = onUpdateTrackedMultipliers,
-                    onResetDroughts = onResetBigMultiplierDroughts,
                 )
             }
         }

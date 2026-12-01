@@ -75,17 +75,54 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.AppSettings
 import com.example.data.BotSpeedConfig
+import com.example.data.CustomSuggestionRule
 import com.example.data.Formatters
 import com.example.data.ResetSeedRules
 import com.example.data.SiteConnectionStatus
 import com.example.data.SitePlatformAdapter
 import com.example.data.SupportedCoin
 import com.example.data.ZigZagRules
+import com.example.engine.AlertSoundProfile
 import com.example.engine.PlayBlockStatus
 import com.example.engine.SafetyGuardEngine
 import com.example.ui.theme.LocalDiceBotColors
 import com.example.ui.theme.MonoNumericStyle
 import com.example.viewmodel.RightDrawerSection
+
+private fun rightDrawerSectionKeysFor(section: RightDrawerSection): List<String> = when (section) {
+    RightDrawerSection.SAFETY -> listOf(
+        "right_loss_streak_suggestion",
+        "right_cooldown_period_hours_minutes",
+        "right_bet_loss_limits",
+        "right_global_auto_pause_guards",
+        "right_10_bankroll_cap",
+        "right_manual_bet_button_delay",
+        "right_night_period_strictly_ban",
+        "right_app_lock_biometric_pin",
+    )
+    RightDrawerSection.SITE_API -> listOf(
+        "right_site_mirror_connection",
+        "right_currency_edge_api_pacing",
+        "right_auto_vault_at_target_balance",
+    )
+    RightDrawerSection.BOT_RULES -> listOf(
+        "right_screen_off_always_on_mode",
+        "right_new_session_seed_rotation",
+        "right_reset_seed",
+        "right_bot_speed",
+        "right_zig_zag_high_low",
+        "right_haptics_sound",
+    )
+    RightDrawerSection.SUGGESTIONS -> listOf(
+        "right_add_custom_suggestion_rule",
+        "right_your_suggestion_rules",
+    )
+    RightDrawerSection.ALERTS -> listOf(
+        "right_alert_sounds_big_hit_alerts",
+        "right_webhook_telegram_alerts",
+        "right_config_backup_json",
+    )
+}
 
 @Composable
 fun RightSafetyDrawerContent(
@@ -97,7 +134,10 @@ fun RightSafetyDrawerContent(
     resetSeedRules: ResetSeedRules,
     botSpeedConfig: BotSpeedConfig,
     zigZagRules: ZigZagRules,
+    customSuggestionRules: List<CustomSuggestionRule>,
     onSelectSection: (RightDrawerSection) -> Unit,
+    onSetDrawerSectionCollapsed: (String, Boolean) -> Unit,
+    onSetDrawerSectionsCollapsed: (Collection<String>, Boolean) -> Unit,
     onSaveBetSafetyLimits: (
         maxBetLimit: Double,
         globalStopLoss: Double,
@@ -114,6 +154,7 @@ fun RightSafetyDrawerContent(
     onResetReferenceBalance: () -> Unit,
     onResetDailyWeeklyNet: () -> Unit,
     onTogglePlayWithTenPercent: (Boolean) -> Unit,
+    onToggleAllowZeroBalanceBetting: (Boolean) -> Unit,
     onSetManualBetDelaySec: (Double) -> Unit,
     onSaveExtendedGuards: (Double, Boolean, Int, Double, Double, Boolean, Double) -> Unit,
     onSaveNightBan: (enabled: Boolean, startH: Int, startM: Int, endH: Int, endM: Int) -> Unit,
@@ -122,16 +163,23 @@ fun RightSafetyDrawerContent(
     onSelectCoin: (SupportedCoin) -> Unit,
     onSaveAndTestSite: (SitePlatformAdapter, String, String, Double, Long) -> Unit,
     onSaveQuickSite: (SitePlatformAdapter, String, String, Double, Long) -> Unit,
-    onSaveAutoVault: (Boolean, Double, Int) -> Unit,
+    onSaveAutoVault: (enabled: Boolean, targetBalance: Double, vaultAmount: Double) -> Unit,
     onVaultNow: (Double) -> Unit,
+    onToggleRotateSeedOnNewSession: (Boolean) -> Unit,
+    onQuickRotateSeedPair: () -> Unit,
     onUpdateResetSeedRules: ((ResetSeedRules) -> ResetSeedRules) -> Unit,
     onUpdateBotSpeedConfig: ((BotSpeedConfig) -> BotSpeedConfig) -> Unit,
     onUpdateZigZagRules: ((ZigZagRules) -> ZigZagRules) -> Unit,
-    onToggleFloatingHud: (Boolean) -> Unit,
-    onUpdateFeedbackAndHud: (Int, Boolean, Boolean, Boolean, Float, Boolean) -> Unit,
+    onUpdateFeedbackSettings: (Int, Boolean, Boolean) -> Unit,
     onUpdateBackgroundRun: (Boolean, Boolean, Boolean) -> Unit,
-    onRequestOverlayPermission: () -> Unit,
     onLaunchAmoledSaver: () -> Unit,
+    onAddOrUpdateSuggestionRule: (CustomSuggestionRule) -> Unit,
+    onToggleSuggestionRule: (String, Boolean) -> Unit,
+    onDeleteSuggestionRule: (String) -> Unit,
+    onTestSuggestionRule: (CustomSuggestionRule) -> Unit,
+    onResetTriggeredSuggestionRules: () -> Unit,
+    onUpdateAlertSoundAndBigHit: (Boolean, Double, String, String, String) -> Unit,
+    onTestAlertSoundProfile: (AlertSoundProfile) -> Unit,
     onSaveWebhookAlerts: (Boolean, String, String, String) -> Unit,
     onTestWebhookAlerts: (String, String, String) -> Unit,
     onExportConfigJson: () -> String,
@@ -141,8 +189,8 @@ fun RightSafetyDrawerContent(
     drawerWidth: Dp = 340.dp,
 ) {
     val extra = LocalDiceBotColors.current
-    var allMinimized by remember { mutableStateOf(false) }
-    var collapseEpoch by remember { mutableIntStateOf(0) }
+    val activeSectionKeys = remember(selectedSection) { rightDrawerSectionKeysFor(selectedSection) }
+    val allMinimized = activeSectionKeys.all { it in settings.collapsedDrawerSections }
     var showResetDialog by remember { mutableStateOf(false) }
     var alsoClearSiteAndAlerts by remember { mutableStateOf(false) }
 
@@ -206,8 +254,7 @@ fun RightSafetyDrawerContent(
 
                     Surface(
                         onClick = {
-                            allMinimized = !allMinimized
-                            collapseEpoch++
+                            onSetDrawerSectionsCollapsed(activeSectionKeys, !allMinimized)
                         },
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -234,12 +281,12 @@ fun RightSafetyDrawerContent(
                     }
                 }
 
-                // 4-Tab Bar: Safety | Site | Rules | Alerts
+                // 5-Tab Bar: Safety | Site | Rules | Suggest | Alerts (always remembered!)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     RightDrawerSection.entries.forEach { section ->
                         val active = selectedSection == section
@@ -255,7 +302,8 @@ fun RightSafetyDrawerContent(
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = section.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     ),
                                     color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
@@ -269,9 +317,9 @@ fun RightSafetyDrawerContent(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 CompositionLocalProvider(
-                    LocalDrawerCollapseSignal provides DrawerCollapseSignal(
-                        epoch = collapseEpoch,
-                        expanded = !allMinimized,
+                    LocalDrawerCollapseState provides DrawerCollapseState(
+                        collapsedKeys = settings.collapsedDrawerSections,
+                        onToggleCollapsed = onSetDrawerSectionCollapsed,
                     ),
                 ) {
                     Column(
@@ -282,62 +330,75 @@ fun RightSafetyDrawerContent(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         when (selectedSection) {
-                        RightDrawerSection.SAFETY -> SafetyTabContent(
-                            settings = settings,
-                            playBlockStatus = playBlockStatus,
-                            onSaveBetSafetyLimits = onSaveBetSafetyLimits,
-                            onSetLossStreakSuggestion = onSetLossStreakSuggestion,
-                            onToggleTargetCooldown = onToggleTargetCooldown,
-                            onToggleBelow80Cooldown = onToggleBelow80Cooldown,
-                            onSetCooldownDuration = onSetCooldownDuration,
-                            onTakeBreakNow = onTakeBreakNow,
-                            onResetReferenceBalance = onResetReferenceBalance,
-                            onResetDailyWeeklyNet = onResetDailyWeeklyNet,
-                            onTogglePlayWithTenPercent = onTogglePlayWithTenPercent,
-                            onSetManualBetDelaySec = onSetManualBetDelaySec,
-                            onSaveExtendedGuards = onSaveExtendedGuards,
-                            onSaveNightBan = onSaveNightBan,
-                            onConfigureAppLock = onConfigureAppLock,
-                            onLockAppNow = onLockAppNow,
-                            onCloseDrawer = onCloseDrawer,
-                        )
+                            RightDrawerSection.SAFETY -> SafetyTabContent(
+                                settings = settings,
+                                playBlockStatus = playBlockStatus,
+                                onSaveBetSafetyLimits = onSaveBetSafetyLimits,
+                                onSetLossStreakSuggestion = onSetLossStreakSuggestion,
+                                onToggleTargetCooldown = onToggleTargetCooldown,
+                                onToggleBelow80Cooldown = onToggleBelow80Cooldown,
+                                onSetCooldownDuration = onSetCooldownDuration,
+                                onTakeBreakNow = onTakeBreakNow,
+                                onResetReferenceBalance = onResetReferenceBalance,
+                                onResetDailyWeeklyNet = onResetDailyWeeklyNet,
+                                onTogglePlayWithTenPercent = onTogglePlayWithTenPercent,
+                                onToggleAllowZeroBalanceBetting = onToggleAllowZeroBalanceBetting,
+                                onSetManualBetDelaySec = onSetManualBetDelaySec,
+                                onSaveExtendedGuards = onSaveExtendedGuards,
+                                onSaveNightBan = onSaveNightBan,
+                                onConfigureAppLock = onConfigureAppLock,
+                                onLockAppNow = onLockAppNow,
+                                onCloseDrawer = onCloseDrawer,
+                            )
 
-                        RightDrawerSection.SITE_API -> SiteApiTabContent(
-                            settings = settings,
-                            siteConnection = siteConnection,
-                            isConnectingSite = isConnectingSite,
-                            onSelectCoin = onSelectCoin,
-                            onSaveAndTestSite = onSaveAndTestSite,
-                            onSaveQuickSite = onSaveQuickSite,
-                            onSaveAutoVault = onSaveAutoVault,
-                            onVaultNow = onVaultNow,
-                        )
+                            RightDrawerSection.SITE_API -> SiteApiTabContent(
+                                settings = settings,
+                                siteConnection = siteConnection,
+                                isConnectingSite = isConnectingSite,
+                                onSelectCoin = onSelectCoin,
+                                onSaveAndTestSite = onSaveAndTestSite,
+                                onSaveQuickSite = onSaveQuickSite,
+                                onSaveAutoVault = onSaveAutoVault,
+                                onVaultNow = onVaultNow,
+                            )
 
-                        RightDrawerSection.BOT_RULES -> BotRulesAndHudTabContent(
-                            settings = settings,
-                            resetSeedRules = resetSeedRules,
-                            botSpeedConfig = botSpeedConfig,
-                            zigZagRules = zigZagRules,
-                            onUpdateResetSeedRules = onUpdateResetSeedRules,
-                            onUpdateBotSpeedConfig = onUpdateBotSpeedConfig,
-                            onUpdateZigZagRules = onUpdateZigZagRules,
-                            onToggleFloatingHud = onToggleFloatingHud,
-                            onUpdateFeedbackAndHud = onUpdateFeedbackAndHud,
-                            onUpdateBackgroundRun = onUpdateBackgroundRun,
-                            onRequestOverlayPermission = onRequestOverlayPermission,
-                            onLaunchAmoledSaver = {
-                                onCloseDrawer()
-                                onLaunchAmoledSaver()
-                            },
-                        )
+                            RightDrawerSection.BOT_RULES -> BotRulesAndHudTabContent(
+                                settings = settings,
+                                resetSeedRules = resetSeedRules,
+                                botSpeedConfig = botSpeedConfig,
+                                zigZagRules = zigZagRules,
+                                onToggleRotateSeedOnNewSession = onToggleRotateSeedOnNewSession,
+                                onQuickRotateSeedPair = onQuickRotateSeedPair,
+                                onUpdateResetSeedRules = onUpdateResetSeedRules,
+                                onUpdateBotSpeedConfig = onUpdateBotSpeedConfig,
+                                onUpdateZigZagRules = onUpdateZigZagRules,
+                                onUpdateFeedbackSettings = onUpdateFeedbackSettings,
+                                onUpdateBackgroundRun = onUpdateBackgroundRun,
+                                onLaunchAmoledSaver = {
+                                    onCloseDrawer()
+                                    onLaunchAmoledSaver()
+                                },
+                            )
 
-                        RightDrawerSection.ALERTS -> AlertsAndBackupTabContent(
-                            settings = settings,
-                            onSaveWebhookAlerts = onSaveWebhookAlerts,
-                            onTestWebhookAlerts = onTestWebhookAlerts,
-                            onExportConfigJson = onExportConfigJson,
-                            onImportConfigJson = onImportConfigJson,
-                        )
+                            RightDrawerSection.SUGGESTIONS -> SuggestionsTabContent(
+                                settings = settings,
+                                rules = customSuggestionRules,
+                                onAddOrUpdateRule = onAddOrUpdateSuggestionRule,
+                                onToggleRule = onToggleSuggestionRule,
+                                onDeleteRule = onDeleteSuggestionRule,
+                                onTestRule = onTestSuggestionRule,
+                                onResetTriggeredRules = onResetTriggeredSuggestionRules,
+                            )
+
+                            RightDrawerSection.ALERTS -> AlertsAndBackupTabContent(
+                                settings = settings,
+                                onUpdateAlertSoundAndBigHit = onUpdateAlertSoundAndBigHit,
+                                onTestAlertSoundProfile = onTestAlertSoundProfile,
+                                onSaveWebhookAlerts = onSaveWebhookAlerts,
+                                onTestWebhookAlerts = onTestWebhookAlerts,
+                                onExportConfigJson = onExportConfigJson,
+                                onImportConfigJson = onImportConfigJson,
+                            )
                         }
                     }
                 }
@@ -463,6 +524,7 @@ private fun SafetyTabContent(
     onResetReferenceBalance: () -> Unit,
     onResetDailyWeeklyNet: () -> Unit,
     onTogglePlayWithTenPercent: (Boolean) -> Unit,
+    onToggleAllowZeroBalanceBetting: (Boolean) -> Unit,
     onSetManualBetDelaySec: (Double) -> Unit,
     onSaveExtendedGuards: (Double, Boolean, Int, Double, Double, Boolean, Double) -> Unit,
     onSaveNightBan: (enabled: Boolean, startH: Int, startM: Int, endH: Int, endM: Int) -> Unit,
@@ -811,6 +873,14 @@ private fun SafetyTabContent(
                 checked = confirmHighBets,
                 onCheckedChange = { confirmHighBets = it },
                 testTag = "safety_confirm_high_bets_switch",
+            )
+
+            DrawerSwitchRow(
+                title = "Allow Zero-Balance Betting (0.00000000)",
+                subtitle = "Permit 0.00000000 rolls even at 0 balance for seed hunting & testing",
+                checked = settings.allowZeroBalanceBetting,
+                onCheckedChange = onToggleAllowZeroBalanceBetting,
+                testTag = "safety_allow_zero_balance_switch",
             )
 
             Button(

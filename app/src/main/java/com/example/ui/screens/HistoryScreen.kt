@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -41,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,8 +76,25 @@ fun HistoryScreen(
     modifier: Modifier = Modifier,
 ) {
     val extra = LocalDiceBotColors.current
+    val context = LocalContext.current
     var activeFilter by remember { mutableStateOf(HistoryFilter.ALL) }
     var showClearDialog by remember { mutableStateOf(false) }
+
+    val csvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val csv = buildBetHistoryCsv(records)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(csv.toByteArray(Charsets.UTF_8))
+                }
+                Toast.makeText(context, "Saved ${records.size} bets to CSV", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "CSV save failed: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val filtered = remember(records, activeFilter) {
         when (activeFilter) {
@@ -121,15 +143,30 @@ fun HistoryScreen(
                 }
 
                 if (records.isNotEmpty()) {
-                    IconButton(
-                        onClick = { showClearDialog = true },
-                        modifier = Modifier.testTag("history_clear_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteSweep,
-                            contentDescription = "Clear bet history",
-                            tint = extra.mutedText,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                csvLauncher.launch("dicebot_history_$stamp.csv")
+                            },
+                            modifier = Modifier.testTag("history_export_csv_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Export bet history CSV",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { showClearDialog = true },
+                            modifier = Modifier.testTag("history_clear_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteSweep,
+                                contentDescription = "Clear bet history",
+                                tint = extra.mutedText,
+                            )
+                        }
                     }
                 }
             }
@@ -322,3 +359,31 @@ fun HistoryScreen(
         )
     }
 }
+
+private fun buildBetHistoryCsv(records: List<BetRecordEntity>): String {
+    val sb = StringBuilder()
+    sb.appendLine("id,timestamp,mode,coin,bet_amount,win_chance,target,direction,rolled,multiplier,is_win,profit,nonce,client_seed")
+    val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+    records.forEach { r ->
+        val ts = sdf.format(Date(r.timestamp))
+        val dir = if (r.isRollOver) "OVER" else "UNDER"
+        val safeSeed = r.clientSeed.replace("\"", "\"\"")
+        sb.append(r.id).append(',')
+            .append('"').append(ts).append("\",")
+            .append(r.mode).append(',')
+            .append(r.coinSymbol).append(',')
+            .append(Formatters.crypto8(r.betAmount)).append(',')
+            .append(Formatters.roll2(r.winChance)).append(',')
+            .append(Formatters.roll2(r.target)).append(',')
+            .append(dir).append(',')
+            .append(Formatters.roll2(r.rolledNumber)).append(',')
+            .append(Formatters.roll2(r.multiplier)).append(',')
+            .append(r.isWin).append(',')
+            .append(Formatters.crypto8(r.profit)).append(',')
+            .append(r.nonce).append(',')
+            .append('"').append(safeSeed).append('"')
+            .appendLine()
+    }
+    return sb.toString()
+}
+

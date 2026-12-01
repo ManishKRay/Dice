@@ -64,16 +64,20 @@ import com.example.data.AppSettings
 import com.example.data.DiceTab
 import com.example.ui.theme.LocalDiceBotColors
 
+private val LEFT_DRAWER_SECTION_KEYS = listOf(
+    "left_appearance",
+    "left_display_currency",
+    "left_smart_offline_tools",
+    "left_navigation_tabs_hide_show",
+)
+
 /**
  * Left Top Navigation Drawer — cleanly classified into:
  * 1. Appearance (Dark Mode)
  * 2. Display & Currency (INR, USD, Hide Slider)
- * 3. Smart Offline Tools & Overlay (Big Multiplier Suggestion, Offline Mini AI Agent, Floating Mini-HUD)
- * 4. Navigation Tabs (Hide / Show toggle for ALL 7 tabs)
+ * 3. Smart Offline Tools (Big Multiplier Suggestion, Offline Mini AI Agent)
+ * 4. Navigation Tabs (Hide / Show toggle for ALL tabs)
  * 5. Footer Credit (@ManishKRay with ❤️ + Stake referral link + Social links)
- *
- * (All Safety Limits, Loss Streak Suggestion, Cooldown, Site API, Bot Rules, and Alerts
- * live cleanly in the Right Top Navigation Drawer with zero duplication.)
  */
 @Composable
 fun AppDrawerContent(
@@ -81,17 +85,15 @@ fun AppDrawerContent(
     onToggleDarkMode: (Boolean) -> Unit,
     onToggleShowInr: (Boolean) -> Unit,
     onToggleShowUsd: (Boolean) -> Unit,
-    onToggleHideSliderChance: (Boolean) -> Unit,
-    onToggleBigMultiplierSuggestion: (Boolean) -> Unit,
     onToggleMiniAiAgent: (Boolean) -> Unit,
-    onToggleFloatingHud: (Boolean) -> Unit,
     onToggleTabHidden: (DiceTab, Boolean) -> Unit,
+    onSetDrawerSectionCollapsed: (String, Boolean) -> Unit,
+    onSetDrawerSectionsCollapsed: (Collection<String>, Boolean) -> Unit,
     drawerWidth: Dp = 316.dp,
 ) {
     val context = LocalContext.current
     val extra = LocalDiceBotColors.current
-    var allMinimized by remember { mutableStateOf(false) }
-    var collapseEpoch by remember { mutableIntStateOf(0) }
+    val allMinimized = LEFT_DRAWER_SECTION_KEYS.all { it in settings.collapsedDrawerSections }
 
     ModalDrawerSheet(
         modifier = Modifier.width(drawerWidth),
@@ -149,8 +151,7 @@ fun AppDrawerContent(
 
                 Surface(
                     onClick = {
-                        allMinimized = !allMinimized
-                        collapseEpoch++
+                        onSetDrawerSectionsCollapsed(LEFT_DRAWER_SECTION_KEYS, !allMinimized)
                     },
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -179,11 +180,11 @@ fun AppDrawerContent(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Scrollable Cleanly-Classified Body (every feature card has its own Minimize button)
+            // Scrollable Cleanly-Classified Body (every feature card remembers its minimized/expanded state)
             CompositionLocalProvider(
-                LocalDrawerCollapseSignal provides DrawerCollapseSignal(
-                    epoch = collapseEpoch,
-                    expanded = !allMinimized,
+                LocalDrawerCollapseState provides DrawerCollapseState(
+                    collapsedKeys = settings.collapsedDrawerSections,
+                    onToggleCollapsed = onSetDrawerSectionCollapsed,
                 ),
             ) {
                 Column(
@@ -194,7 +195,7 @@ fun AppDrawerContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // 1. Appearance
-                    LeftDrawerCard(icon = Icons.Default.DarkMode, title = "Appearance") {
+                    LeftDrawerCard(icon = Icons.Default.DarkMode, title = "Appearance", sectionKey = "left_appearance") {
                     DrawerToggleRow(
                         title = stringResource(R.string.drawer_dark_mode),
                         subtitle = if (settings.isDarkMode) "Dark theme active" else "Light theme active",
@@ -205,7 +206,7 @@ fun AppDrawerContent(
                 }
 
                 // 2. Display & Currency
-                LeftDrawerCard(icon = Icons.Default.Tune, title = "Display & Currency") {
+                LeftDrawerCard(icon = Icons.Default.Tune, title = "Display & Currency", sectionKey = "left_display_currency") {
                     DrawerToggleRow(
                         title = "Value of INR",
                         subtitle = "Show INR fiat conversion",
@@ -220,24 +221,10 @@ fun AppDrawerContent(
                         onCheckedChange = onToggleShowUsd,
                         testTag = "drawer_usd_switch",
                     )
-                    DrawerToggleRow(
-                        title = "Hide Dice Slider",
-                        subtitle = "Collapse slider (Win Chance % stays visible)",
-                        checked = settings.hideSliderAndChance,
-                        onCheckedChange = onToggleHideSliderChance,
-                        testTag = "drawer_hide_slider_switch",
-                    )
                 }
 
-                // 3. Smart Offline Tools & System Overlay
-                LeftDrawerCard(icon = Icons.Default.AutoAwesome, title = "Smart Offline Tools & Overlay") {
-                    DrawerToggleRow(
-                        title = "Big Multiplier Suggestion",
-                        subtitle = "Track 5x–9900x Under/Over drought gaps & top pick",
-                        checked = settings.bigMultiplierSuggestionEnabled,
-                        onCheckedChange = onToggleBigMultiplierSuggestion,
-                        testTag = "drawer_big_multiplier_switch",
-                    )
+                // 3. Smart Offline Tools
+                LeftDrawerCard(icon = Icons.Default.AutoAwesome, title = "Smart Offline Tools", sectionKey = "left_smart_offline_tools") {
                     DrawerToggleRow(
                         title = "Offline Mini AI Agent (0 ms)",
                         subtitle = "Layer 1 hard guardrails (+3% target, -10% stop)",
@@ -245,29 +232,34 @@ fun AppDrawerContent(
                         onCheckedChange = onToggleMiniAiAgent,
                         testTag = "drawer_mini_ai_agent_switch",
                     )
-                    DrawerToggleRow(
-                        title = "Floating Mini-HUD (Over Apps)",
-                        subtitle = "Draggable overlay floating above any Android app",
-                        checked = settings.floatingHudEnabled,
-                        onCheckedChange = onToggleFloatingHud,
-                        testTag = "drawer_floating_hud_switch",
-                    )
                 }
 
-                // 4. All Tabs Hide / Show Controls
-                LeftDrawerCard(icon = Icons.Default.ViewWeek, title = "Navigation Tabs (Hide / Show)") {
+                // 4. All Tabs Hide / Show Controls (includes Multiplier Gap Finder enable/disable)
+                LeftDrawerCard(icon = Icons.Default.ViewWeek, title = "Navigation Tabs (Hide / Show)", sectionKey = "left_navigation_tabs_hide_show") {
                     Text(
-                        text = "Hide any tab from the navigation bar (at least 1 tab stays visible).",
+                        text = "Hide or show any tab from the navigation bar (at least 1 tab stays visible).",
                         style = MaterialTheme.typography.bodySmall,
                         color = extra.mutedText,
                     )
                     DiceTab.entries.forEach { tab ->
                         val isHidden = settings.isTabHidden(tab)
+                        val tabSub = when (tab) {
+                            DiceTab.GAPS -> if (isHidden) "Multiplier Gap Finder disabled" else "Multiplier Gap Finder enabled"
+                            DiceTab.GOAL -> if (isHidden) "365-Day Goal Tracker hidden" else "365-Day Goal Tracker visible"
+                            else -> if (isHidden) "${tab.label} is hidden" else "${tab.label} is visible"
+                        }
                         DrawerToggleRow(
-                            title = "Hide ${tab.label} Tab",
-                            subtitle = if (isHidden) "${tab.label} is hidden" else "${tab.label} is visible",
-                            checked = isHidden,
-                            onCheckedChange = { hidden -> onToggleTabHidden(tab, hidden) },
+                            title = when (tab) {
+                                DiceTab.GAPS -> "Multiplier Gap Finder Tab"
+                                DiceTab.GOAL -> "Goal Tracker Tab"
+                                else -> "Hide ${tab.label} Tab"
+                            },
+                            subtitle = tabSub,
+                            checked = if (tab == DiceTab.GAPS || tab == DiceTab.GOAL) !isHidden else isHidden,
+                            onCheckedChange = { checked ->
+                                val nextHidden = if (tab == DiceTab.GAPS || tab == DiceTab.GOAL) !checked else checked
+                                onToggleTabHidden(tab, nextHidden)
+                            },
                             testTag = "drawer_hide_tab_${tab.id}",
                         )
                     }
@@ -316,20 +308,28 @@ fun AppDrawerContent(
 private fun LeftDrawerCard(
     icon: ImageVector,
     title: String,
+    sectionKey: String? = null,
     initiallyExpanded: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    var expanded by remember(title) { mutableStateOf(initiallyExpanded) }
-    val collapseSignal = LocalDrawerCollapseSignal.current
+    val safeTag = remember(title) { drawerSectionSlug(title) }
+    val persistedKey = sectionKey ?: "left_$safeTag"
+    val collapseState = LocalDrawerCollapseState.current
+    var localExpanded by remember(persistedKey) { mutableStateOf(initiallyExpanded) }
 
-    LaunchedEffect(collapseSignal.epoch) {
-        if (collapseSignal.epoch > 0) {
-            expanded = collapseSignal.expanded
-        }
+    val expanded = if (collapseState.onToggleCollapsed != null) {
+        persistedKey !in collapseState.collapsedKeys
+    } else {
+        localExpanded
     }
 
-    val safeTag = remember(title) {
-        title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+    val toggleExpanded: () -> Unit = {
+        val cb = collapseState.onToggleCollapsed
+        if (cb != null) {
+            cb(persistedKey, expanded)
+        } else {
+            localExpanded = !localExpanded
+        }
     }
 
     Surface(
@@ -347,7 +347,7 @@ private fun LeftDrawerCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { expanded = !expanded },
+                    .clickable(onClick = toggleExpanded),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -373,7 +373,7 @@ private fun LeftDrawerCard(
                 Spacer(Modifier.width(6.dp))
 
                 Surface(
-                    onClick = { expanded = !expanded },
+                    onClick = toggleExpanded,
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

@@ -1,6 +1,11 @@
 package com.example.ui.components
 
+import android.app.KeyguardManager
+import android.content.Context
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,30 +24,33 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import com.example.data.Formatters
 import com.example.data.ModeStats
 import com.example.ui.theme.LocalDiceBotColors
@@ -50,9 +58,9 @@ import com.example.ui.theme.MonoNumericStyle
 import kotlinx.coroutines.delay
 
 /**
- * Pure #000000 AMOLED Black Screen Saver overlay with anti-burn-in pixel shift.
- * Keeps Auto/Bot/Script sessions visible at minimal power draw while preventing
- * accidental pocket single-taps. Double-tap anywhere or tap "Wake Screen" to exit.
+ * Pure #000000 AMOLED Black Screen Saver & Lock Screen overlay with anti-burn-in pixel shift.
+ * Keeps screen permanently awake while active (including Standby) and requires phone biometric
+ * or device lock verification when double-tapping or pressing Back to unlock.
  */
 @Composable
 fun AmoledScreenSaverOverlay(
@@ -65,6 +73,18 @@ fun AmoledScreenSaverOverlay(
     onExitSaver: () -> Unit,
 ) {
     val extra = LocalDiceBotColors.current
+    val context = LocalContext.current
+    var authNotice by remember { mutableStateOf<String?>(null) }
+    var isAuthenticating by remember { mutableStateOf(false) }
+
+    // Auto-clear transient biometric error/cancel notice so screen stays pure black
+    LaunchedEffect(authNotice) {
+        if (authNotice != null) {
+            delay(2_600L)
+            authNotice = null
+        }
+    }
+
     // Subtle anti-burn-in vertical pixel drift every 30 seconds
     var shiftStep by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
@@ -81,7 +101,99 @@ fun AmoledScreenSaverOverlay(
         else -> 24.dp
     }
 
-    BackHandler { onExitSaver() }
+    fun requestBiometricUnlock() {
+        if (isAuthenticating) return
+        val activity = context as? FragmentActivity
+        if (activity == null) {
+            onExitSaver()
+            return
+        }
+
+        val biometricManager = BiometricManager.from(context)
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                super.onAuthenticationSucceeded(result)
+                isAuthenticating = false
+                authNotice = null
+                onExitSaver()
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                super.onAuthenticationError(errorCode, errString)
+                isAuthenticating = false
+                if (errorCode == BiometricPrompt.ERROR_NO_BIOMETRICS ||
+                    errorCode == BiometricPrompt.ERROR_HW_NOT_PRESENT ||
+                    errorCode == BiometricPrompt.ERROR_HW_UNAVAILABLE ||
+                    errorCode == BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL
+                ) {
+                    // Device has no biometric or lock screen enrolled — don't trap user
+                    onExitSaver()
+                } else if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                    errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                ) {
+                    authNotice = errString.toString()
+                }
+            }
+
+            override fun onAuthenticationFailed() {
+                super.onAuthenticationFailed()
+                authNotice = "Biometric not recognized. Try again."
+            }
+        }
+
+        try {
+            val executor = ContextCompat.getMainExecutor(activity)
+            val prompt = BiometricPrompt(activity, executor, callback)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val allowed = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                if (biometricManager.canAuthenticate(allowed) == BiometricManager.BIOMETRIC_SUCCESS) {
+                    isAuthenticating = true
+                    val info = BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("Unlock AMOLED Screen")
+                        .setSubtitle("Verify phone biometric or screen lock to exit")
+                        .setAllowedAuthenticators(allowed)
+                        .build()
+                    prompt.authenticate(info)
+                    return
+                }
+            } else {
+                val bioOnly = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK
+                if (biometricManager.canAuthenticate(bioOnly) == BiometricManager.BIOMETRIC_SUCCESS) {
+                    isAuthenticating = true
+                    val info = BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("Unlock AMOLED Screen")
+                        .setSubtitle("Verify phone biometric to exit")
+                        .setNegativeButtonText("Cancel")
+                        .build()
+                    prompt.authenticate(info)
+                    return
+                }
+                val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                if (km?.isDeviceSecure == true) {
+                    isAuthenticating = true
+                    @Suppress("DEPRECATION")
+                    val info = BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("Unlock AMOLED Screen")
+                        .setSubtitle("Verify phone screen lock to exit")
+                        .setDeviceCredentialAllowed(true)
+                        .build()
+                    prompt.authenticate(info)
+                    return
+                }
+            }
+            // No biometric or device screen lock configured on phone — allow clean exit
+            onExitSaver()
+        } catch (_: Exception) {
+            isAuthenticating = false
+            onExitSaver()
+        }
+    }
+
+    BackHandler { requestBiometricUnlock() }
 
     Box(
         modifier = Modifier
@@ -89,7 +201,7 @@ fun AmoledScreenSaverOverlay(
             .background(Color.Black)
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onDoubleTap = { onExitSaver() },
+                    onDoubleTap = { requestBiometricUnlock() },
                 )
             }
             .testTag("amoled_screen_saver_overlay"),
@@ -113,10 +225,10 @@ fun AmoledScreenSaverOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Bedtime,
+                        imageVector = Icons.Default.Lock,
                         contentDescription = null,
                         tint = Color(0xFF6B7C8F),
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -164,9 +276,17 @@ fun AmoledScreenSaverOverlay(
                 AmoledMiniStat("L-STREAK", stats.greyStreak.toString())
             }
 
-            Spacer(Modifier.height(6.dp))
+            if (authNotice != null) {
+                Text(
+                    text = authNotice ?: "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF94A3B8),
+                    textAlign = TextAlign.Center,
+                )
+            }
 
             if (anyRunning) {
+                Spacer(Modifier.height(6.dp))
                 Button(
                     onClick = onStopRun,
                     shape = RoundedCornerShape(10.dp),
@@ -183,29 +303,6 @@ fun AmoledScreenSaverOverlay(
                     Spacer(Modifier.width(6.dp))
                     Text("STOP $modeLabel RUN", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
                 }
-            }
-
-            OutlinedButton(
-                onClick = onExitSaver,
-                border = BorderStroke(1.dp, Color(0xFF2B3540)),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("amoled_wake_screen_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.TouchApp,
-                    contentDescription = null,
-                    tint = Color(0xFF8EA1B4),
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Wake Screen (or Double-Tap anywhere)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF8EA1B4),
-                )
             }
         }
     }

@@ -3,6 +3,8 @@ package com.example.viewmodel
 import com.example.data.AdvancedRecoveryConfig
 import com.example.data.BetMode
 import com.example.data.BotSpeedConfig
+import com.example.data.CustomSuggestionRule
+import com.example.data.CustomSuggestionRuleCodec
 import com.example.data.DefaultPresets
 import com.example.data.DiceTab
 import com.example.data.ModeStats
@@ -11,7 +13,10 @@ import com.example.data.SiteConnectionStatus
 import com.example.data.ZigZagRules
 import com.example.engine.BigMultiplierSuggestionState
 import com.example.engine.BigMultiplierTracker
+import com.example.engine.GoalPlanState
 import com.example.engine.MiniAiAgentAdvice
+import com.example.engine.MultiplierGapState
+import com.example.engine.MultiplierGapTracker
 import com.example.engine.PlayBlockStatus
 import com.example.engine.ProvablyFairEngine
 import com.example.engine.StrategyConditionBlock
@@ -20,6 +25,8 @@ import com.example.engine.VerificationResult
 data class SeedState(
     val serverSeed: String = ProvablyFairEngine.generateServerSeed(),
     val serverSeedHash: String = "",
+    val nextServerSeed: String = "",
+    val nextServerSeedHash: String = "",
     val clientSeed: String = ProvablyFairEngine.generateClientSeed(),
     val nonce: Long = 0L,
     val previousServerSeed: String? = null,
@@ -30,9 +37,12 @@ data class SeedState(
     companion object {
         fun createInitial(): SeedState {
             val server = ProvablyFairEngine.generateServerSeed()
+            val nextServer = ProvablyFairEngine.generateServerSeed()
             return SeedState(
                 serverSeed = server,
                 serverSeedHash = ProvablyFairEngine.sha256(server),
+                nextServerSeed = nextServer,
+                nextServerSeedHash = ProvablyFairEngine.sha256(nextServer),
                 clientSeed = ProvablyFairEngine.generateClientSeed(),
                 nonce = 0L,
             )
@@ -126,12 +136,14 @@ data class VerifyInputState(
     val clientSeed: String = "",
     val nonceText: String = "1",
     val result: VerificationResult? = null,
+    val errorMessage: String? = null,
 )
 
 enum class RightDrawerSection(val label: String) {
     SAFETY("Safety"),
     SITE_API("Site"),
     BOT_RULES("Rules"),
+    SUGGESTIONS("Suggest"),
     ALERTS("Alerts"),
 }
 
@@ -163,6 +175,10 @@ data class DiceBotUiState(
     val lockInitialized: Boolean = false,
     val isAmoledSaverActive: Boolean = false,
     val manualCooldownRemainingMs: Long = 0L,
+    val multiplierGapState: MultiplierGapState = MultiplierGapTracker.createInitial(),
+    val goalPlan: GoalPlanState = GoalPlanState(),
+    val customSuggestionRules: List<CustomSuggestionRule> = CustomSuggestionRuleCodec.defaultStarterRules,
+    val activeSuggestionBanner: String? = null,
     val lastStopAlertEventId: Long = 0L,
     val lastWinEventId: Long = 0L,
 ) {

@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
@@ -87,13 +88,14 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * FIRST LINE: Show Balance, /value in INR, /value in USD, Change Client Seed button.
+ * FIRST LINE: Show Balance, /value in INR, /value in USD, 1-Click Rotate Pair button + Change Seed button.
  */
 @Composable
 fun BalanceAndSeedLine(
     settings: AppSettings,
     rate: CoinRate,
     onOpenBalanceDialog: () -> Unit,
+    onQuickRotateSeed: () -> Unit,
     onOpenClientSeedDialog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -168,7 +170,32 @@ fun BalanceAndSeedLine(
                 }
             }
 
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+
+            // 1-Click Rotate Client Seed & Server Seed Pair button (directly left of Change Seed)
+            Surface(
+                onClick = onQuickRotateSeed,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .height(40.dp)
+                    .testTag("quick_rotate_seed_button"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Autorenew,
+                        contentDescription = "1-Click Rotate Client & Server Seed Pair",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(5.dp))
 
             Surface(
                 onClick = onOpenClientSeedDialog,
@@ -180,7 +207,7 @@ fun BalanceAndSeedLine(
                     .testTag("change_client_seed_button"),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -194,6 +221,7 @@ fun BalanceAndSeedLine(
                         text = "Change Seed",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
                     )
                 }
             }
@@ -1109,7 +1137,7 @@ fun LiveProfitGraphAndStatsCard(
                             color = extra.mutedText,
                         )
                         Text(
-                            text = "${Formatters.crypto8(stats.profit)} $coinSymbol",
+                            text = "${Formatters.cryptoSigned8(stats.profit)} $coinSymbol",
                             style = MonoNumericStyle.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
                             color = extra.profitSteady, // Always steady non-red color!
                             maxLines = 1,

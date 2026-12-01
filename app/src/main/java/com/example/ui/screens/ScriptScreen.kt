@@ -72,6 +72,7 @@ fun ScriptScreen(
     isPlayBlocked: Boolean,
     savedScripts: List<SavedScriptEntity>,
     onOpenBalanceDialog: () -> Unit,
+    onQuickRotateSeed: () -> Unit,
     onOpenClientSeedDialog: () -> Unit,
     onToggleGraph: () -> Unit,
     onResetStats: () -> Unit,
@@ -98,6 +99,7 @@ fun ScriptScreen(
                 settings = settings,
                 rate = rate,
                 onOpenBalanceDialog = onOpenBalanceDialog,
+                onQuickRotateSeed = onQuickRotateSeed,
                 onOpenClientSeedDialog = onOpenClientSeedDialog,
             )
         }

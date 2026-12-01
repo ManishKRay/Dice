@@ -2,6 +2,8 @@ package com.example.data
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.example.engine.AlertSoundProfile
+import com.squareup.moshi.JsonClass
 import java.util.Locale
 
 enum class SupportedCoin(
@@ -80,6 +82,7 @@ enum class BettingSystemType(val label: String, val subtitle: String) {
 /**
  * Screenshot 1: Reset Seed rules (7 trigger options)
  */
+@JsonClass(generateAdapter = true)
 data class ResetSeedRules(
     val afterBetsEnabled: Boolean = false,
     val afterBetsCount: Int = 0,
@@ -100,6 +103,7 @@ data class ResetSeedRules(
 /**
  * Screenshot 1: Bot Speed toggle + Bets per second
  */
+@JsonClass(generateAdapter = true)
 data class BotSpeedConfig(
     val enabled: Boolean = false,
     val betsPerSecond: Double = 2.0,
@@ -108,6 +112,7 @@ data class BotSpeedConfig(
 /**
  * Screenshot 1: Zig Zag / High Low rules (5 trigger options)
  */
+@JsonClass(generateAdapter = true)
 data class ZigZagRules(
     val afterBetsEnabled: Boolean = false,
     val afterBetsCount: Int = 0,
@@ -124,6 +129,7 @@ data class ZigZagRules(
 /**
  * Screenshot 3: Advanced Automation & Recovery Guards
  */
+@JsonClass(generateAdapter = true)
 data class AdvancedRecoveryConfig(
     val prerollEnabled: Boolean = false,
     val prerollLossesBeforeScale: Int = 3,
@@ -153,6 +159,8 @@ enum class DiceTab(val id: String, val label: String) {
     BOT("bot", "Bot"),
     SCRIPT("script", "Script"),
     STRATEGY("strategy", "Strategy"),
+    GAPS("gaps", "Gaps"),
+    GOAL("goal", "Goal"),
     VERIFY("verify", "Verify"),
     HISTORY("history", "History"),
 }
@@ -204,10 +212,14 @@ data class AppSettings(
     val siteDomain: String = "https://stake.ac",
     val siteAccessToken: String = "",
     val houseEdgePercent: Double = 1.0,
-    // Auto-Vault Profit Reserve (Screenshot 2)
+    // Auto-Vault Balance Threshold (if balance reaches targetBalance, auto-vault fixedAmount)
     val autoVaultEnabled: Boolean = false,
+    val autoVaultTargetBalance: Double = 0.0,
+    val autoVaultFixedAmount: Double = 0.0,
     val autoVaultTriggerProfit: Double = 0.0,
     val autoVaultPercent: Int = 50,
+    // Seed automation
+    val rotateSeedOnNewSession: Boolean = false,
     // Right Safety Drawer Guards (Screenshots 2 & 3 + User Rules)
     val targetCooldownEnabled: Boolean = true,
     val below80CooldownEnabled: Boolean = true,
@@ -233,13 +245,10 @@ data class AppSettings(
     val appLockEnabled: Boolean = false,
     val biometricLockEnabled: Boolean = false,
     val pinHash: String = "",
-    // Tilt, Feedback, Floating Mini-HUD & Alerts
+    // Tilt, Feedback & Alerts
     val tiltWarnLosses: Int = 6,
     val hapticFeedbackEnabled: Boolean = true,
     val audibleAlertOnStop: Boolean = true,
-    val floatingHudEnabled: Boolean = false,
-    val floatingHudOpacity: Float = 0.94f,
-    val floatingHudMinimized: Boolean = false,
     val alertsWebhookEnabled: Boolean = false,
     val webhookUrl: String = "",
     val telegramBotToken: String = "",
@@ -253,6 +262,15 @@ data class AppSettings(
     val bigMultiplierSuggestionEnabled: Boolean = true,
     val trackedMultipliersCsv: String = com.example.engine.BigMultiplierSuggestionState.DEFAULT_MULTIPLIERS_CSV,
     val miniAiAgentEnabled: Boolean = true,
+    // Zero-Balance Betting & Custom Alert Sounds / Big-Hit Notifications
+    val allowZeroBalanceBetting: Boolean = true,
+    val bigHitNotifyEnabled: Boolean = true,
+    val bigHitMinMultiplier: Double = 50.0,
+    val bigHitSoundProfile: String = AlertSoundProfile.CHIME.id,
+    val targetSoundProfile: String = AlertSoundProfile.CLASSIC_BELL.id,
+    val stopSoundProfile: String = AlertSoundProfile.DOUBLE_BEEP.id,
+    // Remembered Drawer Section Expand / Minimize states across restarts & tab switches
+    val collapsedDrawerSections: Set<String> = emptySet(),
 ) {
     fun isTabHidden(tab: DiceTab): Boolean {
         return hiddenTabs.contains(tab.id) ||
